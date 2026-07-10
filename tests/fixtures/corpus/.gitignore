@@ -1,0 +1,6 @@
+# 수집한 원본 문서는 커밋하지 않는다 (제3자 저작물 + 용량 81MB).
+# git에는 출처·라이선스 목록(MANIFEST.md)만 추적한다.
+# 문서를 다시 받으려면: MANIFEST.md의 출처 URL 참고 (수집 방식은 메모리 test-corpus-workflow 참고).
+*
+!.gitignore
+!MANIFEST.md
