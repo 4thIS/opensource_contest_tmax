@@ -76,7 +76,7 @@ parser/CLAUDE.md 규칙을 따라줘.
 # uv 설치
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 # 프로젝트 클론 후
-cd oss2026-opensql
+cd opensource_contest_tmax
 uv sync
 uv run pytest   # 초록색 통과가 나오면 환경 세팅 완료
 ```
