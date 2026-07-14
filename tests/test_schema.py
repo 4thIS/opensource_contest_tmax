@@ -1,0 +1,171 @@
+"""core 스키마 테스트 — PostgreSQL+pgvector 필요 (미기동 시 skip).
+
+로컬 DB 기동: docker start opensql-dev
+최초 생성:   docker run -d --name opensql-dev -e POSTGRES_PASSWORD=dev -p 5436:5432 pgvector/pgvector:pg16
+             docker exec opensql-dev psql -U postgres -c "CREATE DATABASE opensql_doc"
+
+전용 DB명(opensql_doc)을 쓰는 이유: DSN이 실수로 다른 Postgres를 가리켜도
+해당 DB가 없어 접속 실패 → skip 되므로, 남의 데이터에 DROP TABLE 할 위험이 없다.
+"""
+
+import os
+
+import pytest
+
+psycopg = pytest.importorskip("psycopg")
+
+DSN = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql://postgres:dev@localhost:5436/opensql_doc"
+)
+
+
+def _db_available() -> bool:
+    try:
+        with psycopg.connect(DSN, connect_timeout=2):
+            return True
+    except Exception:
+        return False
+
+
+pytestmark = pytest.mark.skipif(
+    not _db_available(), reason="PostgreSQL 미기동 — opensql-dev 컨테이너 필요"
+)
+
+
+@pytest.fixture()
+def conn():
+    from core.db import get_conn, init_schema
+
+    with get_conn(DSN) as c:
+        with c.cursor() as cur:
+            cur.execute("DROP VIEW IF EXISTS latest_ready_versions")
+            cur.execute(
+                "DROP TABLE IF EXISTS change_log, chunks, document_versions, documents CASCADE"
+            )
+        c.commit()
+        init_schema(c)
+        yield c
+
+
+def _insert_version(c, filename="a.pdf", content_hash="h1", version_no=1, doc_id=None):
+    with c.cursor() as cur:
+        if doc_id is None:
+            cur.execute(
+                "INSERT INTO documents (filename, filetype) VALUES (%s, %s) RETURNING id",
+                (filename, "pdf"),
+            )
+            doc_id = cur.fetchone()[0]
+        cur.execute(
+            """INSERT INTO document_versions
+               (document_id, version_no, content_hash, full_text, status)
+               VALUES (%s, %s, %s, %s, 'pending') RETURNING id""",
+            (doc_id, version_no, content_hash, "본문"),
+        )
+        ver_id = cur.fetchone()[0]
+    c.commit()
+    return doc_id, ver_id
+
+
+def test_init_schema_creates_tables_and_view(conn):
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT table_name FROM information_schema.tables
+               WHERE table_schema = 'public'"""
+        )
+        tables = {r[0] for r in cur.fetchall()}
+    assert {"documents", "document_versions", "chunks", "change_log"} <= tables
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT * FROM latest_ready_versions")  # 뷰 존재 확인
+
+
+def test_init_schema_is_idempotent(conn):
+    from core.db import init_schema
+
+    init_schema(conn)  # 두 번째 적용에서 예외 없어야 함
+
+
+def test_version_insert_writes_change_log(conn):
+    _, ver_id = _insert_version(conn)
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT op, processed_at FROM change_log WHERE version_id = %s", (ver_id,)
+        )
+        rows = cur.fetchall()
+    assert rows == [("insert", None)]
+
+
+def test_status_update_does_not_write_change_log(conn):
+    _, ver_id = _insert_version(conn)
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE document_versions SET status = 'ready' WHERE id = %s", (ver_id,)
+        )
+    conn.commit()
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM change_log WHERE version_id = %s AND op = 'update'",
+            (ver_id,),
+        )
+        assert cur.fetchone()[0] == 0  # status 변경은 재임베딩 대상 아님 (무한루프 방지)
+
+
+def test_content_update_writes_change_log(conn):
+    _, ver_id = _insert_version(conn)
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE document_versions SET content_hash = 'h2', full_text = '수정 본문' WHERE id = %s",
+            (ver_id,),
+        )
+    conn.commit()
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM change_log WHERE version_id = %s AND op = 'update'",
+            (ver_id,),
+        )
+        assert cur.fetchone()[0] == 1
+
+
+def test_latest_ready_versions_picks_max_version(conn):
+    doc_id, v1 = _insert_version(conn, version_no=1)
+    _, v2 = _insert_version(conn, doc_id=doc_id, version_no=2, content_hash="h2")
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE document_versions SET status = 'ready' WHERE id IN (%s, %s)",
+            (v1, v2),
+        )
+    conn.commit()
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT id FROM latest_ready_versions WHERE document_id = %s", (doc_id,)
+        )
+        assert [r[0] for r in cur.fetchall()] == [v2]
+
+
+def _vec(values: list[float]) -> str:
+    return "[" + ",".join(map(str, values)) + "]"
+
+
+def test_vector_cosine_search(conn):
+    _, ver_id = _insert_version(conn)
+
+    e1 = _vec([1.0] + [0.0] * 1023)  # 질의와 같은 방향
+    e2 = _vec([0.0, 1.0] + [0.0] * 1022)
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO chunks (version_id, chunk_index, content, embedding) VALUES (%s, %s, %s, %s::vector)",
+            (ver_id, 0, "청크A", e1),
+        )
+        cur.execute(
+            "INSERT INTO chunks (version_id, chunk_index, content, embedding) VALUES (%s, %s, %s, %s::vector)",
+            (ver_id, 1, "청크B", e2),
+        )
+    conn.commit()
+
+    query = _vec([1.0] + [0.0] * 1023)
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT content FROM chunks ORDER BY embedding <=> %s::vector LIMIT 1",
+            (query,),
+        )
+        assert cur.fetchone()[0] == "청크A"
