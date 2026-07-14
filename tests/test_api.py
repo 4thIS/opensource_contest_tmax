@@ -1,0 +1,163 @@
+"""업로드 API 테스트 — TestClient + 실제 DB (미기동 시 skip)."""
+
+import os
+
+import pytest
+
+psycopg = pytest.importorskip("psycopg")
+pytest.importorskip("fastapi")
+
+DSN = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql://postgres:dev@localhost:5436/opensql_doc"
+)
+
+
+def _db_available() -> bool:
+    try:
+        with psycopg.connect(DSN, connect_timeout=2):
+            return True
+    except Exception:
+        return False
+
+
+pytestmark = pytest.mark.skipif(
+    not _db_available(), reason="PostgreSQL 미기동 — opensql-dev 컨테이너 필요"
+)
+
+
+@pytest.fixture()
+def client():
+    from fastapi.testclient import TestClient
+
+    from core.api import app, get_db
+    from core.db import get_conn, init_schema
+
+    with get_conn(DSN) as c:
+        with c.cursor() as cur:
+            cur.execute("DROP VIEW IF EXISTS latest_ready_versions")
+            cur.execute(
+                "DROP TABLE IF EXISTS change_log, chunks, document_versions, documents CASCADE"
+            )
+        c.commit()
+        init_schema(c)
+
+    def _override():
+        with get_conn(DSN) as conn:
+            yield conn
+
+    app.dependency_overrides[get_db] = _override
+    with TestClient(app) as tc:
+        yield tc
+    app.dependency_overrides.clear()
+
+
+def _upload(client, content=b"first paragraph.\n\nsecond paragraph.", name="doc.txt"):
+    return client.post(
+        "/documents", files={"file": (name, content, "text/plain")}
+    )
+
+
+def test_upload_txt_creates_pending_version(client):
+    res = _upload(client)
+    assert res.status_code == 201
+    body = res.json()
+    assert body["status"] == "pending"
+    assert body["version_no"] == 1
+    assert body["document_id"] and body["version_id"]
+
+    with psycopg.connect(DSN) as c, c.cursor() as cur:
+        cur.execute("SELECT count(*) FROM change_log WHERE processed_at IS NULL")
+        assert cur.fetchone()[0] == 1  # 워커가 집어갈 이벤트가 남는다
+
+
+def test_same_content_reupload_is_skipped(client):
+    doc_id = _upload(client).json()["document_id"]
+    res = client.post(
+        f"/documents/{doc_id}/versions",
+        files={"file": ("doc.txt", b"first paragraph.\n\nsecond paragraph.", "text/plain")},
+    )
+    assert res.status_code == 200
+    assert res.json()["skipped"] is True
+
+    with psycopg.connect(DSN) as c, c.cursor() as cur:
+        cur.execute("SELECT count(*) FROM document_versions")
+        assert cur.fetchone()[0] == 1
+
+
+def test_changed_content_creates_version_2(client):
+    doc_id = _upload(client).json()["document_id"]
+    res = client.post(
+        f"/documents/{doc_id}/versions",
+        files={"file": ("doc.txt", b"updated text.", "text/plain")},
+    )
+    assert res.status_code == 201
+    assert res.json()["version_no"] == 2
+
+
+def test_path_traversal_filename_rejected(client):
+    res = _upload(client, name="../evil.txt")
+    assert res.status_code == 400
+
+
+def test_disallowed_extension_rejected(client):
+    res = _upload(client, name="malware.exe")
+    assert res.status_code == 415
+
+
+def test_oversized_upload_rejected(client, monkeypatch):
+    import core.api
+
+    monkeypatch.setattr(core.api, "MAX_UPLOAD_BYTES", 100)
+    res = _upload(client, content=b"x" * 101)
+    assert res.status_code == 413
+
+
+def test_invalid_utf8_txt_returns_422_without_version(client):
+    res = _upload(client, content=b"\xff\xfe\xfa invalid utf8")
+    assert res.status_code == 422
+
+    with psycopg.connect(DSN) as c, c.cursor() as cur:
+        cur.execute("SELECT count(*) FROM document_versions")
+        assert cur.fetchone()[0] == 0  # 실패 버전은 만들지 않는다
+
+
+def test_unknown_document_returns_404(client):
+    res = client.post(
+        "/documents/999999/versions",
+        files={"file": ("doc.txt", b"text", "text/plain")},
+    )
+    assert res.status_code == 404
+    assert client.get("/documents/999999").status_code == 404
+
+
+def test_list_and_detail(client):
+    a = _upload(client, name="a.txt").json()["document_id"]
+    _upload(client, name="b.txt", content=b"other text.")
+    client.post(
+        f"/documents/{a}/versions", files={"file": ("a.txt", b"v2 text.", "text/plain")}
+    )
+
+    docs = client.get("/documents").json()
+    assert len(docs) == 2
+    assert {d["filename"] for d in docs} == {"a.txt", "b.txt"}
+
+    detail = client.get(f"/documents/{a}").json()
+    assert [v["version_no"] for v in detail["versions"]] == [1, 2]
+    assert detail["filename"] == "a.txt"
+
+
+def test_worker_marks_uploaded_document_ready(client):
+    from core.worker import process_pending
+
+    doc_id = _upload(client).json()["document_id"]
+
+    def fake_embed(texts):
+        return [[1.0] + [0.0] * 1023 for _ in texts]
+
+    with psycopg.connect(DSN) as c:
+        n = process_pending(c, fake_embed, model_name="fake-model")
+    assert n == 1
+
+    docs = client.get("/documents").json()
+    [mine] = [d for d in docs if d["document_id"] == doc_id]
+    assert mine["status"] == "ready"
