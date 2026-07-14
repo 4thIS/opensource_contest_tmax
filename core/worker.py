@@ -1,0 +1,108 @@
+"""CDC 폴링 워커 (설계: core/EMBEDDING.md).
+
+change_log의 미처리 이벤트를 집어 청킹→임베딩→chunks 반영.
+신규 업로드와 재임베딩이 같은 경로를 탄다.
+"""
+
+import time
+from collections.abc import Callable
+
+import psycopg
+
+from core.chunking import chunk
+
+EmbedFn = Callable[[list[str]], list[list[float]]]
+
+
+def _vec(values: list[float]) -> str:
+    return "[" + ",".join(map(str, values)) + "]"
+
+
+def process_pending(
+    conn: psycopg.Connection, embed: EmbedFn, model_name: str, limit: int = 10
+) -> int:
+    """미처리 change_log를 최대 limit건 처리하고 처리 건수를 반환한다.
+
+    버전 하나가 실패해도 나머지는 계속 처리한다(실패 격리).
+    실패한 로그에도 processed_at을 찍는다 — 무한 재시도 방지.
+    """
+    processed = 0
+    for _ in range(limit):
+        # 이벤트 1건 = 트랜잭션 1개: 락 보유와 커밋 경계가 일치해야
+        # 뒤 이벤트 실패가 앞 성공을 되돌리지 않고, 동시 워커와도 안전하다.
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT id, version_id, op FROM change_log
+                   WHERE processed_at IS NULL
+                   ORDER BY id LIMIT 1
+                   FOR UPDATE SKIP LOCKED"""
+            )
+            row = cur.fetchone()
+        if row is None:
+            conn.commit()
+            break
+        log_id, version_id, op = row
+        if op in ("insert", "update"):
+            _embed_version(conn, version_id, embed, model_name)
+        # delete: 청크는 FK CASCADE로 이미 삭제됨 — 로그만 완료 처리
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE change_log SET processed_at = now() WHERE id = %s", (log_id,)
+            )
+        conn.commit()
+        processed += 1
+    return processed
+
+
+def _embed_version(
+    conn: psycopg.Connection, version_id: int, embed: EmbedFn, model_name: str
+) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT full_text FROM document_versions WHERE id = %s", (version_id,)
+        )
+        row = cur.fetchone()
+    if row is None:  # 로그 처리 전에 버전이 삭제된 경우
+        return
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE document_versions SET status = 'embedding' WHERE id = %s",
+                (version_id,),
+            )
+        texts = chunk(row[0] or "")
+        vectors = embed(texts)
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM chunks WHERE version_id = %s", (version_id,))
+            for i, (text, vec) in enumerate(zip(texts, vectors)):
+                cur.execute(
+                    """INSERT INTO chunks (version_id, chunk_index, content, embedding)
+                       VALUES (%s, %s, %s, %s::vector)""",
+                    (version_id, i, text, _vec(vec)),
+                )
+            cur.execute(
+                """UPDATE document_versions
+                   SET status = 'ready', embedding_model = %s, error = NULL
+                   WHERE id = %s""",
+                (model_name, version_id),
+            )
+    except Exception as e:  # 실패 격리 — 사유만 기록 (본문 내용은 담지 않음)
+        conn.rollback()
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE document_versions SET status = 'failed', error = %s WHERE id = %s",
+                (f"{type(e).__name__}: {e}"[:500], version_id),
+            )
+
+
+def run_forever(dsn: str, interval: float = 3.0) -> None:
+    """폴링 루프. 임베더는 여기서 1회 생성해 재사용한다."""
+    from core.db import get_conn
+    from core.embedding import Embedder
+
+    embedder = Embedder()
+    with get_conn(dsn) as conn:
+        while True:
+            if process_pending(conn, embedder.embed, embedder.model_name) == 0:
+                time.sleep(interval)
