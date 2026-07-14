@@ -5,7 +5,7 @@ CREATE EXTENSION IF NOT EXISTS vector;
 CREATE TABLE IF NOT EXISTS documents (
     id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     filename   TEXT NOT NULL,
-    filetype   TEXT NOT NULL CHECK (filetype IN ('pdf', 'docx', 'hwp')),
+    filetype   TEXT NOT NULL CHECK (filetype IN ('pdf', 'docx', 'hwp', 'txt')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
