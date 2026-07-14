@@ -9,6 +9,12 @@ class Embedder:
 
     def _load(self):
         if self._model is None:
+            import os
+
+            # HF Xet(CAS) 경로는 미인증 요청에 401을 반환한다 (2026-07 기준).
+            # 구형 HTTP 다운로드를 기본값으로 강제하되 환경변수로 덮어쓸 수 있다.
+            os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+
             import torch
             from sentence_transformers import SentenceTransformer
 
