@@ -2,15 +2,20 @@
 name = "opensql-doc-pipeline"
 version = "0.1.0"
 description = "OpenSQL 위 문서 업로드→임베딩→버전/CDC 동기화→MCP 검색 파이프라인"
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi",
-    "uvicorn[standard]",
-    "sentence-transformers", # BGE-M3 로컬 임베딩
-    "psycopg[binary]",       # PostgreSQL 16
-    "pgvector",
-    "mcp",                   # MCP Python SDK
+    "fastapi>=0.139",
+    "uvicorn[standard]>=0.51",
+    "sentence-transformers>=5.6", # BGE-M3 로컬 임베딩
+    "psycopg[binary]>=3.3",       # PostgreSQL 16
+    "pgvector>=0.5",
+    "mcp>=1.28",                  # MCP Python SDK
 ]
 
 [dependency-groups]
-dev = ["pytest"]
+dev = ["pytest>=9.1"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
