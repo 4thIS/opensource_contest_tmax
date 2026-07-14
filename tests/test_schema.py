@@ -146,6 +146,15 @@ def _vec(values: list[float]) -> str:
     return "[" + ",".join(map(str, values)) + "]"
 
 
+def test_txt_filetype_allowed(conn):
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO documents (filename, filetype) VALUES ('a.txt', 'txt') RETURNING id"
+        )
+        assert cur.fetchone()[0]  # 폴백 파서(txt) 지원 — CHECK 제약에 포함돼야 함
+    conn.rollback()
+
+
 def test_vector_cosine_search(conn):
     _, ver_id = _insert_version(conn)
 
