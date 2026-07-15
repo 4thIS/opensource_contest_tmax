@@ -12,6 +12,7 @@ dependencies = [
     "psycopg[binary]>=3.3",       # PostgreSQL 16
     "pgvector>=0.5",
     "mcp>=1.28",                  # MCP Python SDK
+    "pypdf>=6.14.2",
 ]
 
 [dependency-groups]
