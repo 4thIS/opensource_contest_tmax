@@ -7,6 +7,7 @@ core/parsing.py 가 `from parser import parse` 로 이 함수를 사용한다.
 import os
 from dataclasses import dataclass
 
+from docx import Document
 from pypdf import PdfReader
 
 
@@ -24,7 +25,9 @@ def parse(file_path: str) -> ParsedDoc:
     ext = os.path.splitext(file_path)[1].lower().lstrip(".")
     if ext == "pdf":
         return _parse_pdf(file_path, filename)
-    # ponytail: docx/hwp 는 다음 단계에서 각자 테스트와 함께 추가
+    if ext == "docx":
+        return _parse_docx(file_path, filename)
+    # ponytail: hwp 는 다음 단계에서 테스트와 함께 추가
     return ParsedDoc("", filename, ext, 0, error=f"지원하지 않는 형식: {ext or '(확장자 없음)'}")
 
 
@@ -35,3 +38,17 @@ def _parse_pdf(file_path: str, filename: str) -> ParsedDoc:
         return ParsedDoc(text, filename, "pdf", len(reader.pages))
     except Exception as e:  # 계약상 예외 금지 — 어떤 실패든 error 로 변환 (INTERFACES.md)
         return ParsedDoc("", filename, "pdf", 0, error=f"{type(e).__name__}: {e}")
+
+
+def _parse_docx(file_path: str, filename: str) -> ParsedDoc:
+    try:
+        document = Document(file_path)
+        parts = [p.text for p in document.paragraphs]
+        # 사업계획서류 문서는 내용 대부분이 표 안에 있다 — 표 텍스트도 추출.
+        # 문단 전체 → 표 전체 순서로 붙는다 (원래 위치 순서는 보존하지 않음, spec 결정 2).
+        for table in document.tables:
+            for row in table.rows:
+                parts.append("\t".join(cell.text for cell in row.cells))
+        return ParsedDoc("\n".join(parts), filename, "docx", 0)
+    except Exception as e:  # 계약상 예외 금지 — 어떤 실패든 error 로 변환 (INTERFACES.md)
+        return ParsedDoc("", filename, "docx", 0, error=f"{type(e).__name__}: {e}")

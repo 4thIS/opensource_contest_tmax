@@ -15,6 +15,7 @@ from parser import parse
 
 CORPUS = Path(__file__).parent / "fixtures" / "corpus"
 SAMPLE_PDF = CORPUS / "01_snu_hakchik.pdf"
+SAMPLE_DOCX = CORPUS / "31_biz_plan_startup.docx"
 
 run_corpus_tests = pytest.mark.skipif(
     os.environ.get("RUN_CORPUS_TESTS") != "1",
@@ -55,3 +56,37 @@ def test_all_corpus_pdfs_return_valid_result():
         assert doc.filetype == "pdf"
         # 성공이면 텍스트가 있고, 실패면 error가 있다 (둘 다 빈 경우는 없어야 함)
         assert (doc.error is None and len(doc.text) > 0) or doc.error is not None
+
+
+def test_parse_docx_extracts_paragraph_and_table_text(tmp_path):
+    # 코퍼스 없이도 도는 결정적 테스트: python-docx로 직접 만든 파일을 파싱한다.
+    # 사업계획서류 DOCX는 내용 대부분이 표 안에 있어 표 추출이 필수다.
+    from docx import Document as DocxDocument
+
+    path = tmp_path / "sample.docx"
+    d = DocxDocument()
+    d.add_paragraph("문단 텍스트")
+    table = d.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "셀A"
+    table.cell(0, 1).text = "셀B"
+    d.save(str(path))
+
+    doc = parse(str(path))
+
+    assert doc.error is None
+    assert doc.filetype == "docx"
+    assert doc.filename == "sample.docx"
+    assert doc.page_count == 0  # DOCX는 페이지 수를 알 수 없음 (INTERFACES.md)
+    assert "문단 텍스트" in doc.text
+    assert "셀A" in doc.text and "셀B" in doc.text
+
+
+@pytest.mark.skipif(not SAMPLE_DOCX.exists(), reason="코퍼스 DOCX 없음 (로컬 전용, 커밋 안 함)")
+def test_parse_docx_returns_text():
+    doc = parse(str(SAMPLE_DOCX))
+
+    assert doc.error is None
+    assert doc.filetype == "docx"
+    assert doc.filename == "31_biz_plan_startup.docx"
+    assert len(doc.text) > 0
+    assert doc.page_count == 0
