@@ -5,3 +5,4 @@
 | 라이브러리 | 라이선스 | 용도 |
 |---|---|---|
 | (예시) pypdf | BSD-3-Clause | PDF 텍스트 추출 |
+| pypdf | BSD-3-Clause | PDF 텍스트 추출 (parser 모듈) |
