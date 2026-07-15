@@ -35,6 +35,7 @@ uv run python -m core.api    # 백엔드 실행
 core/    # 준표 담당: 임베딩 파이프라인, DB 스키마, CDC 동기화, MCP 서버
 parser/  # 팀원 담당: 문서(PDF/DOCX/HWP) → 텍스트 추출 (별도 CLAUDE.md 있음)
 docs/    # 팀원 담당: README, 아키텍처 문서, QA 시트
+docs/superpowers/  # 예외 — 준표 작성 (spec·plan 작업지시서), 태경은 읽고 plan 범위 내에서만 실행
 tests/   # 공동: 모듈별 테스트
 ```
 
