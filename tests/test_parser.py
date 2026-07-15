@@ -90,3 +90,17 @@ def test_parse_docx_returns_text():
     assert doc.filename == "31_biz_plan_startup.docx"
     assert len(doc.text) > 0
     assert doc.page_count == 0
+
+
+@run_corpus_tests
+@pytest.mark.slow
+def test_all_corpus_docx_return_valid_result():
+    # 완료 기준(이슈 #9): 코퍼스 DOCX 3개 전부 성공해야 한다 — PDF 스윕보다 엄격.
+    docx_files = sorted(CORPUS.glob("*.docx"))
+    assert len(docx_files) == 3
+
+    for p in docx_files:
+        doc = parse(str(p))
+        assert doc.filetype == "docx"
+        assert doc.error is None, f"{doc.filename} 파싱 실패: {doc.error}"
+        assert len(doc.text) > 0, f"{doc.filename} 텍스트가 비어 있음"
