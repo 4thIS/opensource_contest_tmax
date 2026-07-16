@@ -25,14 +25,15 @@ except ImportError:
 
 def parse_file(file_path: str, filename: str, filetype: str):
     """ParsedDoc(계약 필드)를 반환. 예외를 던지지 않는다."""
-    if _parse is not None:
-        return _parse(file_path)
     if filetype == "txt":
+        # txt는 parser 계약(pdf/docx/hwp) 밖 — core가 직접 처리 (INTERFACES.md)
         try:
             with open(file_path, encoding="utf-8") as f:
                 return ParsedDoc(f.read(), filename, "txt", 0)
         except (OSError, UnicodeDecodeError) as e:
             return ParsedDoc("", filename, "txt", 0, error=type(e).__name__)
+    if _parse is not None:
+        return _parse(file_path)
     return ParsedDoc(
         "", filename, filetype, 0, error=f"parser 미구현 — txt만 지원 ({filetype} 불가)"
     )
