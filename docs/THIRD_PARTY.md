@@ -6,3 +6,4 @@
 |---|---|---|
 | (예시) pypdf | BSD-3-Clause | PDF 텍스트 추출 |
 | pypdf | BSD-3-Clause | PDF 텍스트 추출 (parser 모듈) |
+| python-docx | MIT | DOCX 텍스트 추출 (parser 모듈) |
