@@ -143,3 +143,17 @@ def test_parse_hwp_returns_text():
     assert doc.filename == "26_cju_alumni_rules.hwp"
     assert len(doc.text) > 0
     assert doc.page_count == 0
+
+
+@run_corpus_tests
+@pytest.mark.slow
+def test_all_corpus_hwp_return_valid_result():
+    # 완료 기준(이슈 #13): 코퍼스 HWP 7개 전부 성공 — 준표가 동일 코드로 사전 검증함(spec 결정 9).
+    hwp_files = sorted(CORPUS.glob("*.hwp"))
+    assert len(hwp_files) == 7
+
+    for p in hwp_files:
+        doc = parse(str(p))
+        assert doc.filetype == "hwp"
+        assert doc.error is None, f"{doc.filename} 파싱 실패: {doc.error}"
+        assert len(doc.text) > 0, f"{doc.filename} 텍스트가 비어 있음"
