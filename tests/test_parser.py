@@ -16,6 +16,7 @@ from parser import parse
 CORPUS = Path(__file__).parent / "fixtures" / "corpus"
 SAMPLE_PDF = CORPUS / "01_snu_hakchik.pdf"
 SAMPLE_DOCX = CORPUS / "31_biz_plan_startup.docx"
+SAMPLE_HWP = CORPUS / "26_cju_alumni_rules.hwp"
 
 run_corpus_tests = pytest.mark.skipif(
     os.environ.get("RUN_CORPUS_TESTS") != "1",
@@ -104,3 +105,41 @@ def test_all_corpus_docx_return_valid_result():
         assert doc.filetype == "docx"
         assert doc.error is None, f"{doc.filename} 파싱 실패: {doc.error}"
         assert len(doc.text) > 0, f"{doc.filename} 텍스트가 비어 있음"
+
+
+def test_decode_hwp_para_text_skips_controls():
+    # 결정적 유닛 테스트: "가나" + 문단끝(13) + 확장컨트롤(3, wchar 8칸) + "다"
+    from parser import _decode_hwp_para_text
+
+    payload = (
+        "가나".encode("utf-16-le")
+        + (13).to_bytes(2, "little")
+        + (3).to_bytes(2, "little")
+        + b"\x00" * 14
+        + "다".encode("utf-16-le")
+    )
+    assert _decode_hwp_para_text(payload) == "가나\n다"
+
+
+def test_parse_hwp_rejects_non_hwp_bytes(tmp_path):
+    # 결정적 계약 테스트: OLE가 아닌 가짜 .hwp — 예외 대신 error 반환
+    path = tmp_path / "fake.hwp"
+    path.write_bytes(b"this is not an ole file")
+
+    doc = parse(str(path))
+
+    assert doc.filetype == "hwp"
+    assert doc.error is not None
+    assert "지원하지 않는" not in doc.error  # hwp 분기가 생겨 파싱을 시도했다는 증거
+    assert doc.text == ""
+
+
+@pytest.mark.skipif(not SAMPLE_HWP.exists(), reason="코퍼스 HWP 없음 (로컬 전용, 커밋 안 함)")
+def test_parse_hwp_returns_text():
+    doc = parse(str(SAMPLE_HWP))
+
+    assert doc.error is None
+    assert doc.filetype == "hwp"
+    assert doc.filename == "26_cju_alumni_rules.hwp"
+    assert len(doc.text) > 0
+    assert doc.page_count == 0
