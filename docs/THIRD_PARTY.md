@@ -7,3 +7,4 @@
 | (예시) pypdf | BSD-3-Clause | PDF 텍스트 추출 |
 | pypdf | BSD-3-Clause | PDF 텍스트 추출 (parser 모듈) |
 | python-docx | MIT | DOCX 텍스트 추출 (parser 모듈) |
+| olefile | BSD-2-Clause | HWP(OLE 복합 파일) 스트림 읽기 (parser 모듈) |
