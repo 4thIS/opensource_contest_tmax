@@ -5,9 +5,12 @@ core/parsing.py 가 `from parser import parse` 로 이 함수를 사용한다.
 """
 
 import os
+import struct
+import zlib
 from dataclasses import dataclass
 
 from docx import Document
+import olefile
 from pypdf import PdfReader
 
 
@@ -27,7 +30,8 @@ def parse(file_path: str) -> ParsedDoc:
         return _parse_pdf(file_path, filename)
     if ext == "docx":
         return _parse_docx(file_path, filename)
-    # ponytail: hwp 는 다음 단계에서 테스트와 함께 추가
+    if ext == "hwp":
+        return _parse_hwp(file_path, filename)
     return ParsedDoc("", filename, ext, 0, error=f"지원하지 않는 형식: {ext or '(확장자 없음)'}")
 
 
@@ -52,3 +56,80 @@ def _parse_docx(file_path: str, filename: str) -> ParsedDoc:
         return ParsedDoc("\n".join(parts), filename, "docx", 0)
     except Exception as e:  # 계약상 예외 금지 — 어떤 실패든 error 로 변환 (INTERFACES.md)
         return ParsedDoc("", filename, "docx", 0, error=f"{type(e).__name__}: {e}")
+
+
+_HWPTAG_PARA_TEXT = 67  # HWPTAG_BEGIN(16) + 51
+_HWP_MAX_SECTION_BYTES = 50 * 1024 * 1024  # 압축 해제 폭탄 방어 (50MB 상한과 일치)
+# wchar 8칸을 차지하는 인라인·확장 컨트롤 문자 (표·그림·필드 등의 앵커)
+_HWP_CTRL_8 = {1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23}
+
+
+def _decode_hwp_para_text(payload: bytes) -> str:
+    units = struct.unpack(f"<{len(payload) // 2}H", payload[: len(payload) // 2 * 2])
+    chars = []
+    i = 0
+    while i < len(units):
+        ch = units[i]
+        if ch in _HWP_CTRL_8:
+            i += 8  # 컨트롤 문자 + 부가 데이터(7칸) 건너뜀
+            continue
+        if ch in (10, 13):
+            chars.append("\n")
+        elif ch == 9:
+            chars.append("\t")
+        elif ch >= 32:
+            chars.append(chr(ch))
+        i += 1
+    return "".join(chars)
+
+
+def _extract_hwp_text(file_path: str) -> str:
+    ole = olefile.OleFileIO(file_path)
+    try:
+        header = ole.openstream("FileHeader").read()
+        flags = struct.unpack_from("<I", header, 36)[0]
+        if flags & 0x2:
+            raise ValueError("암호화된 문서")
+        if flags & 0x4:
+            raise ValueError("배포용 문서(ViewText) 미지원")
+        compressed = bool(flags & 0x1)
+
+        sections = sorted(
+            (e for e in ole.listdir() if e[0] == "BodyText"),
+            key=lambda e: int(e[1].removeprefix("Section")),
+        )
+        if not sections:
+            raise ValueError("BodyText 스트림 없음")
+
+        paras = []
+        for entry in sections:
+            data = ole.openstream(entry).read()
+            if compressed:
+                d = zlib.decompressobj(-15)
+                data = d.decompress(data, _HWP_MAX_SECTION_BYTES)
+                if d.unconsumed_tail:
+                    raise ValueError("섹션 압축 해제 크기 초과")
+            pos, end = 0, len(data)
+            while pos + 4 <= end:
+                (rec,) = struct.unpack_from("<I", data, pos)
+                tag = rec & 0x3FF
+                size = (rec >> 20) & 0xFFF
+                pos += 4
+                if size == 0xFFF:  # 확장 크기 레코드
+                    (size,) = struct.unpack_from("<I", data, pos)
+                    pos += 4
+                if tag == _HWPTAG_PARA_TEXT:
+                    text = _decode_hwp_para_text(data[pos : pos + size])
+                    if text.strip():
+                        paras.append(text)
+                pos += size
+        return "\n".join(paras)
+    finally:
+        ole.close()
+
+
+def _parse_hwp(file_path: str, filename: str) -> ParsedDoc:
+    try:
+        return ParsedDoc(_extract_hwp_text(file_path), filename, "hwp", 0)
+    except Exception as e:  # 계약상 예외 금지 — 어떤 실패든 error 로 변환 (INTERFACES.md)
+        return ParsedDoc("", filename, "hwp", 0, error=f"{type(e).__name__}: {e}")
