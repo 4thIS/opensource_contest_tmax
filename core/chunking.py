@@ -6,7 +6,7 @@ _PARA_SPLIT = re.compile(r"\n\s*\n")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 
-def chunk(text: str, max_len: int = 800, overlap: int = 100) -> list[str]:
+def chunk(text: str, max_len: int = 250, overlap: int = 50) -> list[str]:
     """문단 경계 우선 분할. 긴 문단은 문장 경계에서 쪼개고 overlap자를 이어붙인다."""
     paragraphs = [p.strip() for p in _PARA_SPLIT.split(text) if p.strip()]
     chunks: list[str] = []
