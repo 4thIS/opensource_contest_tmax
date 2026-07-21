@@ -128,3 +128,29 @@ def test_get_document_detail_and_missing(conn):
     assert [v["version_no"] for v in doc["versions"]] == [1]
 
     assert get_document(conn, 999999) is None
+
+
+def test_filter_relevant_drops_far_below_top_score():
+    # 데모 실측(2026-07-21): 정답 0.693 vs 무관 0.548 — 상대 컷(top×0.8)으로 노이즈 제거
+    from core.search import filter_relevant
+
+    results = [
+        {"content": "정답", "score": 0.693},
+        {"content": "경계", "score": 0.560},
+        {"content": "무관", "score": 0.548},
+    ]
+    kept = filter_relevant(results)
+    assert [r["content"] for r in kept] == ["정답", "경계"]
+
+
+def test_filter_relevant_keeps_all_when_scores_are_close():
+    from core.search import filter_relevant
+
+    results = [{"score": 0.75}, {"score": 0.70}, {"score": 0.62}]
+    assert filter_relevant(results) == results
+
+
+def test_filter_relevant_empty_input():
+    from core.search import filter_relevant
+
+    assert filter_relevant([]) == []
