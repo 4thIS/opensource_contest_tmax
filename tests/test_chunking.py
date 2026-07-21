@@ -59,3 +59,10 @@ def test_single_sentence_longer_than_max_len_hard_split():
     out = chunk(text, max_len=100, overlap=0)
     assert all(len(c) <= 100 for c in out)
     assert sum(len(c) for c in out) == 500
+
+
+def test_default_chunk_size_stays_fine_grained():
+    # 검색 정밀도 실험(2026-07-17): 800자 기본값은 조문 여러 개가 섞여 점수가 희석됨 → 250자.
+    text = "\n\n".join(f"제 {i} 조 조문 내용이다. 규정 문장이 이어진다." for i in range(1, 40))
+    out = chunk(text)
+    assert all(len(c) <= 250 for c in out)

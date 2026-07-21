@@ -18,12 +18,14 @@
 ### core/chunking.py — 순수 함수
 
 ```python
-def chunk(text: str, max_len: int = 800, overlap: int = 100) -> list[str]
+def chunk(text: str, max_len: int = 250, overlap: int = 50) -> list[str]
 ```
 
 - 빈 줄 기준 문단 분리 → 짧은 문단은 max_len까지 병합
 - 긴 문단은 문장 경계에서 분할, 뒤 청크 앞에 이전 꼬리 overlap자 부착
 - 문장 하나가 max_len 초과면 강제 분할. 빈 텍스트 → `[]`
+- 기본 250자: 회칙류 문서 검색 실험(2026-07-17)에서 800자는 조문 여러 개가 섞여
+  질의 유사도가 희석됨 (연회비 질의 1위 점수 0.571→0.693, 정답 조문이 청크 선두로)
 - 표준 라이브러리(정규식)만 사용
 
 ### core/embedding.py — BGE-M3 래퍼
