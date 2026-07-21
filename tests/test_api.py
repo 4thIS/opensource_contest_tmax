@@ -161,3 +161,53 @@ def test_worker_marks_uploaded_document_ready(client):
     docs = client.get("/documents").json()
     [mine] = [d for d in docs if d["document_id"] == doc_id]
     assert mine["status"] == "ready"
+
+
+def _fake_embed(texts):
+    return [[float(len(t))] + [0.0] * 1023 for t in texts]
+
+
+def test_search_endpoint_returns_results(client):
+    from core.api import app, get_embed
+    from core.worker import process_pending
+
+    app.dependency_overrides[get_embed] = lambda: _fake_embed
+    _upload(client, b"first paragraph.\n\nsecond paragraph.")
+    with psycopg.connect(DSN) as c:
+        process_pending(c, _fake_embed, model_name="fake-model")
+
+    res = client.get("/search", params={"q": "first"})
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["query"] == "first"
+    assert len(body["results"]) >= 1
+    assert {"document_id", "filename", "version_no", "content", "score"} <= set(
+        body["results"][0]
+    )
+
+
+def test_search_rejects_blank_query(client):
+    from core.api import app, get_embed
+
+    app.dependency_overrides[get_embed] = lambda: _fake_embed
+    assert client.get("/search", params={"q": "   "}).status_code == 400
+
+
+def test_changelog_endpoint_lists_events(client):
+    _upload(client)
+
+    res = client.get("/changelog")
+
+    assert res.status_code == 200
+    events = res.json()["events"]
+    assert len(events) >= 1
+    assert events[0]["op"] == "insert"
+    assert events[0]["processed"] is False
+    assert events[0]["filename"] == "doc.txt"
+
+
+def test_demo_page_served(client):
+    res = client.get("/demo")
+    assert res.status_code == 200
+    assert "text/html" in res.headers["content-type"]

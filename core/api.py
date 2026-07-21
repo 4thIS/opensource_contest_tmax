@@ -5,9 +5,11 @@ import tempfile
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Response, UploadFile
+from fastapi.responses import FileResponse
 
 from core.db import get_conn
 from core.parsing import parse_file
+from core.search import filter_relevant, search_chunks
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 ALLOWED_TYPES = {"pdf", "docx", "hwp", "txt"}
@@ -136,6 +138,64 @@ def list_documents(conn=Depends(get_db)):
             }
             for r in cur.fetchall()
         ]
+
+
+_embedder = None
+
+
+def get_embed():
+    """검색 질의 임베딩 함수 — 첫 호출에서 BGE-M3 lazy 로드 (테스트는 오버라이드)."""
+    global _embedder
+    if _embedder is None:
+        from core.embedding import Embedder
+
+        _embedder = Embedder()
+    return _embedder.embed
+
+
+@app.get("/search")
+def search(q: str, top_k: int = 5, conn=Depends(get_db), embed=Depends(get_embed)):
+    q = q.strip()
+    if not q:
+        raise HTTPException(400, "빈 질의")
+    if len(q) > 500:
+        raise HTTPException(400, "질의는 500자 이하")
+    return {"query": q, "results": filter_relevant(search_chunks(conn, embed([q])[0], top_k))}
+
+
+@app.get("/changelog")
+def changelog(limit: int = 20, conn=Depends(get_db)):
+    limit = max(1, min(int(limit), 100))
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT cl.id, cl.op, cl.processed_at IS NOT NULL,
+                      d.filename, dv.version_no, cl.created_at
+               FROM change_log cl
+               LEFT JOIN document_versions dv ON dv.id = cl.version_id
+               LEFT JOIN documents d ON d.id = dv.document_id
+               ORDER BY cl.id DESC LIMIT %s""",
+            (limit,),
+        )
+        return {
+            "events": [
+                {
+                    "id": r[0],
+                    "op": r[1],
+                    "processed": r[2],
+                    "filename": r[3],
+                    "version_no": r[4],
+                    "created_at": r[5].isoformat(),
+                }
+                for r in cur.fetchall()
+            ]
+        }
+
+
+@app.get("/demo")
+def demo_page():
+    return FileResponse(
+        Path(__file__).parent / "static" / "demo.html", media_type="text/html"
+    )
 
 
 @app.get("/documents/{doc_id}")
