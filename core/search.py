@@ -35,6 +35,18 @@ def search_chunks(
         ]
 
 
+def filter_relevant(results: list[dict], ratio: float = 0.8) -> list[dict]:
+    """1위 점수 대비 ratio 미만인 꼬리 결과를 잘라낸다 (무관 청크 노출 방지).
+
+    벡터 검색은 항상 top_k개를 채워 반환하므로, 점수 격차가 큰 꼬리는
+    질의와 사실상 무관하다. 실측(2026-07-21): 정답 0.693 vs 무관 0.548.
+    """
+    if not results:
+        return []
+    cutoff = results[0]["score"] * ratio
+    return [r for r in results if r["score"] >= cutoff]
+
+
 def get_document(conn: psycopg.Connection, document_id: int) -> dict | None:
     """문서 메타 + 버전 이력. 없으면 None."""
     with conn.cursor() as cur:

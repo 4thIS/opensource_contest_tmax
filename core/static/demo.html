@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenSQL 문서 검색 — CDC 라이브 콘솔</title>
+<style>
+  :root {
+    --bg: #f5f7f8;
+    --panel: #ffffff;
+    --panel2: #f0f4f5;
+    --line: #dbe4e8;
+    --ink: #1d2b33;
+    --muted: #5e7280;
+    --accent: #0e7490;
+    --accent-soft: #e3f2f5;
+    --amber: #b45309;
+    --amber-soft: #fdf3e3;
+    --green: #15803d;
+    --green-soft: #e5f4ea;
+    --red: #b91c1c;
+    --red-soft: #fdecec;
+    --mono: "SF Mono", ui-monospace, "Menlo", monospace;
+    --sans: "Apple SD Gothic Neo", "Pretendard", "Malgun Gothic", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: var(--sans); font-size: 16px; line-height: 1.65; min-height: 100vh;
+  }
+  .shell { max-width: 1180px; margin: 0 auto; padding: 1.8rem 1.2rem 3rem; }
+
+  header { display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
+  .brand { font-size: 1.25rem; font-weight: 800; letter-spacing: -0.01em; }
+  .brand em { font-style: normal; color: var(--accent); }
+  .sub { font-size: 0.8rem; color: var(--muted); }
+  #dbstat { margin-left: auto; font-size: 0.82rem; color: var(--muted); display: flex; align-items: center; gap: 0.45rem; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #22a04b; }
+  .dot.err { background: var(--red); }
+
+  .grid { display: grid; grid-template-columns: 1fr 350px; gap: 1.1rem; align-items: start; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+
+  .searchbox { display: flex; gap: 0.6rem; margin-bottom: 1.2rem; }
+  .searchbox input {
+    flex: 1; background: var(--panel); border: 1.5px solid var(--line); border-radius: 10px;
+    color: var(--ink); font-size: 1.05rem; padding: 0.85rem 1.15rem; font-family: var(--sans);
+    outline: none; transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .searchbox input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(14, 116, 144, 0.15); }
+  .searchbox input::placeholder { color: #9db0ba; }
+  .searchbox button {
+    background: var(--accent); color: #ffffff; border: 0; border-radius: 10px;
+    font-weight: 750; font-size: 1rem; padding: 0 1.6rem; cursor: pointer;
+    font-family: var(--sans); transition: filter 0.15s;
+  }
+  .searchbox button:hover { filter: brightness(1.1); }
+  .searchbox button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .searchbox button:disabled { opacity: 0.5; cursor: wait; }
+
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 1px 3px rgba(29, 43, 51, 0.05); }
+  .panel h2 {
+    margin: 0; padding: 0.75rem 1.1rem; font-size: 0.82rem; font-weight: 750;
+    letter-spacing: 0.04em; color: var(--muted);
+    border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 0.5rem;
+  }
+  .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }
+  @media (prefers-reduced-motion: reduce) { .pulse, .st.pending { animation: none !important; } }
+
+  #results { display: flex; flex-direction: column; }
+  #results .empty { padding: 2.4rem 1rem; text-align: center; color: var(--muted); font-size: 0.95rem; }
+  .hit { padding: 1rem 1.1rem; border-bottom: 1px solid var(--line); }
+  .hit:last-child { border-bottom: 0; }
+  .hit .top { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.45rem; flex-wrap: wrap; }
+  .vpill { font-family: var(--mono); font-size: 0.75rem; font-weight: 700; border-radius: 5px; padding: 0.12rem 0.5rem; background: var(--accent-soft); color: var(--accent); }
+  .fname { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); }
+  .scorebar { flex: 1; min-width: 70px; max-width: 160px; height: 6px; border-radius: 3px; background: var(--panel2); overflow: hidden; margin-left: auto; }
+  .scorebar i { display: block; height: 100%; background: var(--accent); }
+  .score { font-family: var(--mono); font-size: 0.8rem; color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; }
+  .hit .body { font-size: 0.97rem; color: var(--ink); white-space: pre-wrap; word-break: break-word; max-height: 8em; overflow: hidden; }
+  .hit .body mark { background: #fce8c0; color: #7c4a03; border-radius: 3px; padding: 0 2px; }
+
+  .feed { max-height: 380px; overflow-y: auto; font-size: 0.85rem; }
+  .ev { display: flex; gap: 0.55rem; padding: 0.5rem 1.1rem; border-bottom: 1px solid var(--panel2); align-items: baseline; }
+  .ev:last-child { border-bottom: 0; }
+  .ev .id { font-family: var(--mono); font-size: 0.78rem; color: #94a7b1; }
+  .ev .op { font-family: var(--mono); font-size: 0.78rem; font-weight: 700; border-radius: 4px; padding: 0.05rem 0.4rem; }
+  .ev .op.insert { color: var(--green); background: var(--green-soft); }
+  .ev .op.update { color: var(--amber); background: var(--amber-soft); }
+  .ev .op.delete { color: var(--red); background: var(--red-soft); }
+  .ev .st { margin-left: auto; white-space: nowrap; font-size: 0.78rem; font-weight: 700; }
+  .ev .st.pending { color: var(--amber); animation: pulse 1.2s ease-in-out infinite; }
+  .ev .st.done { color: var(--muted); font-weight: 500; }
+  .ev .f { font-family: var(--mono); font-size: 0.78rem; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 11em; }
+  .feed .empty, .docs .empty { padding: 1.3rem 1rem; color: var(--muted); text-align: center; font-size: 0.9rem; }
+
+  .docs { font-size: 0.88rem; }
+  .doc { display: flex; gap: 0.55rem; padding: 0.55rem 1.1rem; border-bottom: 1px solid var(--panel2); align-items: baseline; }
+  .doc:last-child { border-bottom: 0; }
+  .doc .f { font-family: var(--mono); font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .doc .st { margin-left: auto; font-family: var(--mono); font-size: 0.75rem; font-weight: 700; }
+  .doc .st.ready { color: var(--green); }
+  .doc .st.pending { color: var(--amber); }
+  .doc .st.error { color: var(--red); }
+
+  .col { display: flex; flex-direction: column; gap: 1.1rem; }
+  .hint { margin-top: 1.1rem; font-family: var(--mono); font-size: 0.78rem; color: #8299a5; overflow-x: auto; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <span class="brand">OpenSQL <em>문서 검색</em></span>
+    <span class="sub">업로드 → 자동 임베딩 → CDC 동기화 → 벡터 검색</span>
+    <span id="dbstat"><span class="dot" id="dbdot"></span><span id="dbtext">연결 확인 중…</span></span>
+  </header>
+
+  <form class="searchbox" id="sform">
+    <input id="q" type="text" placeholder="질문을 입력하세요 — 예: 연회비는 얼마인가" autocomplete="off" maxlength="500">
+    <button id="sbtn" type="submit">검색</button>
+  </form>
+
+  <div class="grid">
+    <div class="panel">
+      <h2>검색 결과 <span id="rmeta" style="margin-left:auto"></span></h2>
+      <div id="results"><div class="empty">검색어를 입력하면 최신 버전 문서에서 벡터 유사도로 찾는다</div></div>
+    </div>
+
+    <div class="col">
+      <div class="panel">
+        <h2><span class="pulse"></span>CDC 이벤트 (change_log)</h2>
+        <div class="feed" id="feed"><div class="empty">이벤트 없음</div></div>
+      </div>
+      <div class="panel">
+        <h2>문서 (최신 버전)</h2>
+        <div class="docs" id="docs"><div class="empty">문서 없음</div></div>
+      </div>
+    </div>
+  </div>
+
+  <p class="hint">문서 업로드: curl -F "file=@문서.hwp" localhost:8001/documents &nbsp;·&nbsp; 새 버전: curl -F "file=@개정본.hwp" localhost:8001/documents/1/versions</p>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;  // 문서 내용은 항상 textContent — XSS 차단
+  return n;
+}
+
+function snippet(text, query, radius = 160) {
+  // 연속 공백·탭 압축(줄바꿈 유지) 후, 검색어가 처음 등장하는 지점 주변을 보여준다
+  text = text.replace(/[ \t ]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n");
+  const terms = query.split(/\s+/).filter(t => t.length >= 2);
+  let idx = -1;
+  for (const t of terms) {
+    const i = text.indexOf(t);
+    if (i !== -1 && (idx === -1 || i < idx)) idx = i;
+  }
+  if (idx === -1) return text;
+  const start = Math.max(0, idx - radius);
+  const end = Math.min(text.length, idx + radius * 2);
+  return (start > 0 ? "… " : "") + text.slice(start, end) + (end < text.length ? " …" : "");
+}
+
+function highlight(container, text, query) {
+  const terms = query.split(/\s+/).filter(t => t.length >= 2);
+  if (!terms.length) { container.textContent = text; return; }
+  const re = new RegExp("(" + terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")", "g");
+  for (const part of text.split(re)) {
+    if (re.lastIndex = 0, re.test(part)) container.appendChild(el("mark", "", part));
+    else container.appendChild(document.createTextNode(part));
+  }
+}
+
+async function doSearch(ev) {
+  ev.preventDefault();
+  const q = $("q").value.trim();
+  if (!q) return;
+  $("sbtn").disabled = true;
+  $("rmeta").textContent = "검색 중…";
+  try {
+    const t0 = performance.now();
+    const res = await fetch("/search?q=" + encodeURIComponent(q));
+    if (!res.ok) throw new Error((await res.json()).detail || res.status);
+    const body = await res.json();
+    const ms = Math.round(performance.now() - t0);
+    $("rmeta").textContent = body.results.length + "건 · " + ms + "ms";
+    const box = $("results");
+    box.replaceChildren();
+    if (!body.results.length) box.appendChild(el("div", "empty", "결과 없음"));
+    for (const r of body.results) {
+      const hit = el("div", "hit");
+      const top = el("div", "top");
+      top.appendChild(el("span", "vpill", "v" + r.version_no));
+      top.appendChild(el("span", "fname", r.filename + " #" + r.chunk_index));
+      const bar = el("span", "scorebar");
+      const fill = el("i");
+      fill.style.width = Math.round(Math.max(0, Math.min(1, r.score)) * 100) + "%";
+      bar.appendChild(fill);
+      top.appendChild(bar);
+      top.appendChild(el("span", "score", r.score.toFixed(3)));
+      hit.appendChild(top);
+      const bodyEl = el("div", "body");
+      highlight(bodyEl, snippet(r.content, q), q);
+      hit.appendChild(bodyEl);
+      box.appendChild(hit);
+    }
+  } catch (e) {
+    $("rmeta").textContent = "";
+    $("results").replaceChildren(el("div", "empty", "검색 실패: " + e.message));
+  } finally {
+    $("sbtn").disabled = false;
+  }
+}
+
+async function poll() {
+  try {
+    const [cl, docs] = await Promise.all([
+      fetch("/changelog").then(r => r.json()),
+      fetch("/documents").then(r => r.json()),
+    ]);
+    $("dbdot").className = "dot";
+    $("dbtext").textContent = "DB 연결됨 · 문서 " + docs.length + "개";
+
+    const feed = $("feed");
+    feed.replaceChildren();
+    if (!cl.events.length) feed.appendChild(el("div", "empty", "이벤트 없음"));
+    for (const e of cl.events) {
+      const row = el("div", "ev");
+      row.appendChild(el("span", "id", "#" + e.id));
+      row.appendChild(el("span", "op " + e.op, e.op));
+      row.appendChild(el("span", "f", (e.filename || "(삭제됨)") + " v" + (e.version_no ?? "?")));
+      row.appendChild(el("span", "st " + (e.processed ? "done" : "pending"),
+                        e.processed ? "처리됨" : "● 미처리"));
+      feed.appendChild(row);
+    }
+
+    const dbox = $("docs");
+    dbox.replaceChildren();
+    if (!docs.length) dbox.appendChild(el("div", "empty", "문서 없음"));
+    for (const d of docs) {
+      const row = el("div", "doc");
+      row.appendChild(el("span", "f", d.filename));
+      row.appendChild(el("span", "vpill", "v" + (d.latest_version_no ?? "-")));
+      row.appendChild(el("span", "st " + (d.status || ""), d.status || "-"));
+      dbox.appendChild(row);
+    }
+  } catch (e) {
+    $("dbdot").className = "dot err";
+    $("dbtext").textContent = "서버 응답 없음";
+  }
+}
+
+$("sform").addEventListener("submit", doSearch);
+poll();
+setInterval(poll, 2500);
+</script>
+</body>
+</html>
