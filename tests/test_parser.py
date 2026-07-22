@@ -121,6 +121,22 @@ def test_decode_hwp_para_text_skips_controls():
     assert _decode_hwp_para_text(payload) == "가나\n다"
 
 
+def test_decode_hwp_para_text_tab_is_inline_control():
+    # 탭(9)은 8유닛 인라인 컨트롤 [09][데이터 6유닛][09] — 데이터가 글자로 새면 안 된다
+    from parser import _decode_hwp_para_text
+
+    payload = (
+        "가".encode("utf-16-le")
+        + (9).to_bytes(2, "little")
+        + (0x0FA0).to_bytes(2, "little") + (0).to_bytes(2, "little")
+        + (0x0100).to_bytes(2, "little") + (0).to_bytes(2, "little")
+        + (0).to_bytes(2, "little") + (0).to_bytes(2, "little")
+        + (9).to_bytes(2, "little")
+        + "나".encode("utf-16-le")
+    )
+    assert _decode_hwp_para_text(payload) == "가\t나"
+
+
 def test_parse_hwp_rejects_non_hwp_bytes(tmp_path):
     # 결정적 계약 테스트: OLE가 아닌 가짜 .hwp — 예외 대신 error 반환
     path = tmp_path / "fake.hwp"
@@ -143,6 +159,7 @@ def test_parse_hwp_returns_text():
     assert doc.filename == "26_cju_alumni_rules.hwp"
     assert len(doc.text) > 0
     assert doc.page_count == 0
+    assert "\u0100" not in doc.text  # 탭 컨트롤 데이터 유출 없음
 
 
 @run_corpus_tests

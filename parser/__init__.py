@@ -61,7 +61,7 @@ def _parse_docx(file_path: str, filename: str) -> ParsedDoc:
 _HWPTAG_PARA_TEXT = 67  # HWPTAG_BEGIN(16) + 51
 _HWP_MAX_SECTION_BYTES = 50 * 1024 * 1024  # 압축 해제 폭탄 방어 (50MB 상한과 일치)
 # wchar 8칸을 차지하는 인라인·확장 컨트롤 문자 (표·그림·필드 등의 앵커)
-_HWP_CTRL_8 = {1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23}
+_HWP_CTRL_8 = {1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23}
 
 
 def _decode_hwp_para_text(payload: bytes) -> str:
@@ -70,13 +70,15 @@ def _decode_hwp_para_text(payload: bytes) -> str:
     i = 0
     while i < len(units):
         ch = units[i]
+        if ch == 9:  # 탭은 8유닛 인라인 컨트롤 [09][데이터6][09] — \t 하나만 남긴다
+            chars.append("\t")
+            i += 8
+            continue
         if ch in _HWP_CTRL_8:
             i += 8  # 컨트롤 문자 + 부가 데이터(7칸) 건너뜀
             continue
         if ch in (10, 13):
             chars.append("\n")
-        elif ch == 9:
-            chars.append("\t")
         elif ch >= 32:
             chars.append(chr(ch))
         i += 1
