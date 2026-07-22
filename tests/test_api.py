@@ -146,6 +146,20 @@ def test_list_and_detail(client):
     assert detail["filename"] == "a.txt"
 
 
+def test_korean_filename_roundtrips_intact(client):
+    # 회귀: 한글(+공백) 파일명이 멀티파트 → 저장 → 조회 전 경로에서 안 깨진다.
+    name = "청주대 회칙 2024개정.txt"
+    res = _upload(client, content="연회비 오만원.".encode(), name=name)
+    assert res.status_code == 201
+    doc_id = res.json()["document_id"]
+
+    assert {d["filename"] for d in client.get("/documents").json()} == {name}
+    assert client.get(f"/documents/{doc_id}").json()["filename"] == name
+    with psycopg.connect(DSN) as c, c.cursor() as cur:
+        cur.execute("SELECT filename FROM documents WHERE id = %s", (doc_id,))
+        assert cur.fetchone()[0] == name  # DB 왕복까지 바이트 동일
+
+
 def test_worker_marks_uploaded_document_ready(client):
     from core.worker import process_pending
 
