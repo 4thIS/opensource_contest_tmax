@@ -178,3 +178,61 @@ def test_vector_cosine_search(conn):
             (query,),
         )
         assert cur.fetchone()[0] == "청크A"
+
+
+def test_full_text_is_bytea(conn):
+    """암호문을 담아야 하므로 BYTEA다."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT data_type FROM information_schema.columns
+               WHERE table_name = 'document_versions' AND column_name = 'full_text'"""
+        )
+        assert cur.fetchone()[0] == "bytea"
+
+
+def test_exactly_one_crypto_extension_installed(conn):
+    """opencrypto와 pgcrypto는 같은 함수명을 써서 공존할 수 없다."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM pg_extension WHERE extname IN ('opencrypto', 'pgcrypto')"
+        )
+        assert cur.fetchone()[0] == 1
+
+
+def test_pgp_sym_functions_available(conn):
+    """어느 확장이 깔렸든 우리가 쓸 함수는 존재해야 한다."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM pg_proc WHERE proname = 'pgp_sym_encrypt'")
+        assert cur.fetchone()[0] > 0
+
+
+def test_trigger_ignores_ciphertext_change(conn):
+    """암호문은 매번 달라지므로 full_text 변경만으로는 CDC 이벤트가 생기면 안 된다.
+
+    content_hash가 그대로면 내용이 안 바뀐 것 — 재임베딩 대상이 아니다.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO documents (filename, filetype) VALUES ('t.txt', 'txt') RETURNING id"
+        )
+        doc_id = cur.fetchone()[0]
+        cur.execute(
+            """INSERT INTO document_versions (document_id, version_no, content_hash, full_text)
+               VALUES (%s, 1, 'samehash', %s) RETURNING id""",
+            (doc_id, b"ciphertext-v1"),
+        )
+        ver_id = cur.fetchone()[0]
+        conn.commit()
+
+        cur.execute("DELETE FROM change_log")  # INSERT 이벤트 제거 — UPDATE만 관찰
+        conn.commit()
+
+        # 해시는 같고 암호문만 바뀐 상황 = 재암호화만 일어난 경우
+        cur.execute(
+            "UPDATE document_versions SET full_text = %s WHERE id = %s",
+            (b"ciphertext-v2-different", ver_id),
+        )
+        conn.commit()
+
+        cur.execute("SELECT count(*) FROM change_log")
+        assert cur.fetchone()[0] == 0, "암호문 변경만으로 재임베딩 이벤트가 생기면 안 된다"
