@@ -106,3 +106,34 @@ def run_forever(dsn: str, interval: float = 3.0) -> None:
         while True:
             if process_pending(conn, embedder.embed, embedder.model_name) == 0:
                 time.sleep(interval)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """상시 구동 진입점. `python -m core.worker`로 실행한다."""
+    import argparse
+    import os
+
+    parser = argparse.ArgumentParser(description="CDC 폴링 임베딩 워커")
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=float(os.environ.get("WORKER_INTERVAL", "3.0")),
+        help="미처리 이벤트가 없을 때 대기할 초 (기본 3.0)",
+    )
+    args = parser.parse_args(argv)
+
+    dsn = os.environ.get("DATABASE_URL")
+    if not dsn:
+        parser.error("DATABASE_URL 환경변수가 필요합니다")
+    if args.interval <= 0:
+        parser.error("--interval은 0보다 커야 합니다")
+
+    try:
+        run_forever(dsn, args.interval)
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
