@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     version_id  BIGINT NOT NULL REFERENCES document_versions(id) ON DELETE CASCADE,
     chunk_index INT NOT NULL,
-    content     TEXT NOT NULL,
+    content     BYTEA NOT NULL,
     embedding   VECTOR(1024) NOT NULL,  -- BGE-M3 dense
     UNIQUE (version_id, chunk_index)
 );

@@ -302,3 +302,16 @@ def test_do_block_installs_extension_when_missing(conn):
             "SELECT count(*) FROM pg_extension WHERE extname IN ('opencrypto', 'pgcrypto')"
         )
         assert cur.fetchone()[0] == 1  # 롤백 후 원상 복구 확인
+
+
+def test_chunks_content_is_bytea(conn):
+    """청크 본문도 암호문을 담아야 하므로 BYTEA다.
+
+    청크를 이어 붙이면 사실상 원문이라, 여기가 평문이면 full_text 암호화가 무의미해진다.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT data_type FROM information_schema.columns
+               WHERE table_name = 'chunks' AND column_name = 'content'"""
+        )
+        assert cur.fetchone()[0] == "bytea"
