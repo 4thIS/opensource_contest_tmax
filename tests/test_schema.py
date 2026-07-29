@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from core import crypto
+
 psycopg = pytest.importorskip("psycopg")
 
 DSN = os.environ.get(
@@ -31,6 +33,12 @@ def _db_available() -> bool:
 pytestmark = pytest.mark.skipif(
     not _db_available(), reason="PostgreSQL 미기동 — opensql-dev 컨테이너 필요"
 )
+
+
+@pytest.fixture(autouse=True)
+def _test_enc_key(monkeypatch):
+    """테스트 전용 더미 키 — 실제 운영 키는 .env에만 둔다."""
+    monkeypatch.setenv("DOC_ENC_KEY", "test-only-dummy-key-not-for-production")
 
 
 @pytest.fixture()
@@ -161,22 +169,24 @@ def test_vector_cosine_search(conn):
 
     e1 = _vec([1.0] + [0.0] * 1023)  # 질의와 같은 방향
     e2 = _vec([0.0, 1.0] + [0.0] * 1022)
+    # content는 암호문(BYTEA)이라 넣을 때 암호화하고 꺼낼 때 복호화한다.
+    # 벡터 검색 자체는 embedding 컬럼만 보므로 암호화의 영향을 받지 않는다 —
+    # 이 테스트가 확인하려는 것이 바로 그 점이다.
+    insert_sql = (
+        "INSERT INTO chunks (version_id, chunk_index, content, embedding) "
+        f"VALUES (%s, %s, {crypto.encrypt_sql()}, %s::vector)"
+    )
     with conn.cursor() as cur:
-        cur.execute(
-            "INSERT INTO chunks (version_id, chunk_index, content, embedding) VALUES (%s, %s, %s, %s::vector)",
-            (ver_id, 0, "청크A", e1),
-        )
-        cur.execute(
-            "INSERT INTO chunks (version_id, chunk_index, content, embedding) VALUES (%s, %s, %s, %s::vector)",
-            (ver_id, 1, "청크B", e2),
-        )
+        cur.execute(insert_sql, (ver_id, 0, "청크A", crypto.enc_key(), e1))
+        cur.execute(insert_sql, (ver_id, 1, "청크B", crypto.enc_key(), e2))
     conn.commit()
 
     query = _vec([1.0] + [0.0] * 1023)
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT content FROM chunks ORDER BY embedding <=> %s::vector LIMIT 1",
-            (query,),
+            f"SELECT {crypto.decrypt_sql('content')} FROM chunks "
+            "ORDER BY embedding <=> %s::vector LIMIT 1",
+            (crypto.enc_key(), query),
         )
         assert cur.fetchone()[0] == "청크A"
 

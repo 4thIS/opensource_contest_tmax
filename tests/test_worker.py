@@ -125,7 +125,11 @@ def test_content_update_reembeds_and_replaces_chunks(conn):
     assert n == 1
     contents = [
         r[0]
-        for r in _fetch(conn, "SELECT content FROM chunks WHERE version_id = %s", (ver_id,))
+        for r in _fetch(
+            conn,
+            f"SELECT {crypto.decrypt_sql('content')} FROM chunks WHERE version_id = %s",
+            (crypto.enc_key(), ver_id),
+        )
     ]
     assert contents == ["새로운 내용이다."]  # 옛 청크는 교체됨
 
