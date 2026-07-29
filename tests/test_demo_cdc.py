@@ -25,6 +25,12 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _test_enc_key(monkeypatch):
+    """테스트 전용 더미 키 — 실제 운영 키는 .env에만 둔다."""
+    monkeypatch.setenv("DOC_ENC_KEY", "test-only-dummy-key-not-for-production")
+
+
 def fake_embed(texts: list[str]) -> list[list[float]]:
     """결정적 fake — 텍스트 길이를 첫 성분에 새긴 벡터."""
     return [[float(len(t))] + [0.0] * 1023 for t in texts]
