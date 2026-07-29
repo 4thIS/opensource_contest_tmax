@@ -34,10 +34,18 @@ def enc_key() -> str:
 
 
 def encrypt_sql(column_placeholder: str = "%s") -> str:
-    """평문·키를 바인딩할 암호화 표현식. 파라미터 순서: (평문, 키)."""
+    """평문·키를 바인딩할 암호화 표현식. 파라미터 순서: (평문, 키).
+
+    경고: column_placeholder는 검증 없이 f-string으로 그대로 삽입된다.
+    호출부 고정 리터럴("%s" 등)만 전달할 것 — 외부 입력을 절대 넘기지 말 것.
+    """
     return f"pgp_sym_encrypt({column_placeholder}, %s, 'cipher-algo={cipher_algo()}')"
 
 
 def decrypt_sql(column: str) -> str:
-    """저장된 암호문 컬럼의 복호화 표현식. 파라미터: (키,)."""
+    """저장된 암호문 컬럼의 복호화 표현식. 파라미터: (키,).
+
+    경고: column은 검증 없이 f-string으로 그대로 삽입된다.
+    호출부 고정 리터럴(예: "dv.full_text")만 전달할 것 — 외부 입력을 절대 넘기지 말 것.
+    """
     return f"pgp_sym_decrypt({column}, %s)"
