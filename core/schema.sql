@@ -6,6 +6,12 @@ CREATE EXTENSION IF NOT EXISTS vector;
 -- 둘은 같은 함수명을 export해 공존할 수 없다 — 반드시 하나만 설치한다.
 DO $$
 BEGIN
+    -- IF NOT EXISTS만으로는 부족하다: 존재 조회와 CREATE 사이에 원자성이 없어
+    -- 두 커넥션이 동시에 이 블록을 실행하면 둘 다 "없음"을 보고 둘 다 생성을
+    -- 시도해 UniqueViolation(pg_extension_name_index)이 난다(실측 확인).
+    -- advisory lock으로 이 블록 전체를 직렬화해 경쟁을 원천 차단한다.
+    PERFORM pg_advisory_xact_lock(hashtext('opensql_crypto_extension'));
+
     IF EXISTS (SELECT 1 FROM pg_extension WHERE extname IN ('opencrypto', 'pgcrypto')) THEN
         RETURN;  -- 이미 하나 설치됨
     ELSIF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'opencrypto') THEN
