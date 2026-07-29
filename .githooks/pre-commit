@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# 공개 저장소 보호용 커밋 차단 훅.
+# 설치: git config core.hooksPath .githooks
+#
+# 차단 대상
+#   1) 티맥스 배포 패키지 파일 (벤더가 타사 클라우드 자격증명을 하드코딩해 배포함)
+#   2) 라이선스 XML (hostname/serial 등 발급 정보)
+#   3) 자격증명 형태의 문자열
+#   4) .env
+set -uo pipefail
+
+staged=$(git diff --cached --name-only --diff-filter=ACM)
+[ -z "$staged" ] && exit 0
+
+fail=0
+report() { echo "커밋 차단: $1"; fail=1; }
+
+# 1~2) 경로 기반 차단
+while IFS= read -r f; do
+    case "$f" in
+        *Tmax_OpenSQL*|*opensql_cloud/*|*opensql-installer/*)
+            report "티맥스 배포 패키지 파일 ($f)" ;;
+        *vip_*.sh)
+            report "클라우드 VIP 스크립트 — 자격증명 하드코딩 위험 ($f)" ;;
+        *.env|*/.env)
+            report "환경설정 파일 ($f)" ;;
+    esac
+    case "$f" in
+        *license*.xml|*.xml)
+            if git show ":$f" 2>/dev/null | grep -qi "tmax_license\|identified_by_host"; then
+                report "OpenSQL 라이선스 XML ($f)"
+            fi ;;
+    esac
+done <<< "$staged"
+
+# 3) 내용 기반 차단 — 자격증명 대입문
+if git diff --cached -U0 | grep -qE '^\+.*(ACCESS_KEY|SECRET_KEY|SECRET_ACCESS|API_KEY|PRIVATE_KEY)[[:space:]]*=[[:space:]]*["'\'']?[A-Za-z0-9+/=_-]{16,}'; then
+    report "자격증명으로 보이는 문자열이 추가됨"
+    # 변수명만 보여준다 — 값을 출력하면 훅 자체가 비밀을 터미널·CI 로그에 흘린다.
+    git diff --cached -U0 \
+        | grep -oE '(ACCESS_KEY|SECRET_KEY|SECRET_ACCESS|API_KEY|PRIVATE_KEY)[[:space:]]*=' \
+        | sort -u | sed 's/^/  해당 변수: /' | head -5
+fi
+
+if [ "$fail" -ne 0 ]; then
+    echo
+    echo "이 저장소는 공개이며 수상 시 5년간 공개 유지 의무가 있습니다."
+    echo "유출은 삭제 커밋으로 되돌릴 수 없습니다(히스토리 잔존)."
+    echo "의도한 커밋이라면 --no-verify 대신 준표에게 먼저 확인하세요."
+    exit 1
+fi
+exit 0

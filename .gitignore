@@ -20,6 +20,16 @@ data/
 *.pth
 *.safetensors
 
+# 티맥스 OpenSQL 배포 패키지 — 절대 커밋 금지.
+# 벤더 패키지 자체에 타사 클라우드 자격증명이 하드코딩된 파일이 포함돼 있다
+# (opensql_cloud/ 하위). 우리 저장소는 공개(수상 시 5년 유지)이므로 통째로 차단한다.
+Tmax_OpenSQL*/
+Tmax_OpenSQL*.tar.gz
+opensql-installer/
+opensql_cloud/
+licenses/
+*license*.xml
+
 # OS·에디터
 .DS_Store
 .idea/
