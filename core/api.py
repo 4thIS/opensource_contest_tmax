@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 
+from core import crypto
 from core.db import get_conn
 from core.parsing import parse_file
 from core.search import filter_relevant, search_chunks
@@ -53,11 +54,19 @@ def _parse_bytes(data: bytes, filename: str, ext: str):
 
 
 def _insert_version(cur, doc_id: int, version_no: int, data: bytes, parsed) -> int:
+    # 암호화는 DB 안에서 일어난다. 키는 파라미터로만 전달되고 DB에 저장되지 않는다.
     cur.execute(
-        """INSERT INTO document_versions
+        f"""INSERT INTO document_versions
            (document_id, version_no, content_hash, full_text, page_count)
-           VALUES (%s, %s, %s, %s, %s) RETURNING id""",
-        (doc_id, version_no, hashlib.sha256(data).hexdigest(), parsed.text, parsed.page_count),
+           VALUES (%s, %s, %s, {crypto.encrypt_sql()}, %s) RETURNING id""",
+        (
+            doc_id,
+            version_no,
+            hashlib.sha256(data).hexdigest(),
+            parsed.text,
+            crypto.enc_key(),
+            parsed.page_count,
+        ),
     )
     return cur.fetchone()[0]
 
