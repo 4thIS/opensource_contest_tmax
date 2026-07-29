@@ -58,18 +58,20 @@ def process_pending(
 def _embed_version(
     conn: psycopg.Connection, version_id: int, embed: EmbedFn, model_name: str
 ) -> None:
-    with conn.cursor() as cur:
-        # 복호화는 DB 안에서 한다. 키는 파라미터로만 전달된다.
-        cur.execute(
-            f"""SELECT {crypto.decrypt_sql("full_text")} FROM document_versions
-                WHERE id = %s""",
-            (crypto.enc_key(), version_id),
-        )
-        row = cur.fetchone()
-    if row is None:  # 로그 처리 전에 버전이 삭제된 경우
-        return
-
     try:
+        with conn.cursor() as cur:
+            # 복호화는 DB 안에서 한다. 키는 파라미터로만 전달된다.
+            # 키 불일치·확장 부재 등으로 여기서 예외가 날 수 있어 try 안에 둔다 —
+            # 그래야 실패가 이 버전에만 격리되고 뒤 이벤트가 계속 처리된다.
+            cur.execute(
+                f"""SELECT {crypto.decrypt_sql("full_text")} FROM document_versions
+                    WHERE id = %s""",
+                (crypto.enc_key(), version_id),
+            )
+            row = cur.fetchone()
+        if row is None:  # 로그 처리 전에 버전이 삭제된 경우 — 실패 아닌 정상 경로
+            return
+
         with conn.cursor() as cur:
             cur.execute(
                 "UPDATE document_versions SET status = 'embedding' WHERE id = %s",

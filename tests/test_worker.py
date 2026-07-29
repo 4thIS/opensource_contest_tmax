@@ -74,6 +74,24 @@ def _upload(c, text="첫 문단이다.\n\n둘째 문단이다.", filename="a.pdf
     return doc_id, ver_id
 
 
+def _upload_with_wrong_key(c, text="다른 키로 저장된 문서다.", filename="bad.pdf"):
+    """정상 키가 아닌 다른 키로 암호화해 저장 — 복호화 실패(키 불일치)를 재현."""
+    with c.cursor() as cur:
+        cur.execute(
+            "INSERT INTO documents (filename, filetype) VALUES (%s, 'pdf') RETURNING id",
+            (filename,),
+        )
+        doc_id = cur.fetchone()[0]
+        cur.execute(
+            f"""INSERT INTO document_versions (document_id, version_no, content_hash, full_text)
+               VALUES (%s, 1, %s, {crypto.encrypt_sql()}) RETURNING id""",
+            (doc_id, f"hash-{filename}", text, "some-other-key-not-the-real-one"),
+        )
+        ver_id = cur.fetchone()[0]
+    c.commit()
+    return doc_id, ver_id
+
+
 def _fetch(c, sql, params=()):
     with c.cursor() as cur:
         cur.execute(sql, params)
@@ -258,3 +276,31 @@ def test_embedding_uses_decrypted_text_not_ciphertext(conn):
     assert first_component == float(len(text)), (
         f"임베딩 입력 길이가 {first_component} — 평문 길이 {len(text)}와 다르다"
     )
+
+
+def test_decrypt_failure_isolated_and_queue_continues(conn):
+    """복호화 SELECT가 try 밖에 있으면 키 불일치 예외가 process_pending을 뚫고 나가
+    이후 이벤트(정상 문서 포함)가 영원히 처리되지 못한다 — 큐 영구 정지 회귀 테스트.
+    """
+    from core.worker import process_pending
+
+    _, bad_ver = _upload_with_wrong_key(conn)
+    _, ok_ver = _upload(conn, text="정상 문서다.", filename="ok.pdf")
+
+    n = process_pending(conn, fake_embed, model_name="fake-model")  # 예외를 던지면 안 됨
+
+    assert n == 2  # 두 이벤트 모두 로그 처리됨 (무한 재시도 방지)
+    [(bad_status, bad_error)] = _fetch(
+        conn, "SELECT status, error FROM document_versions WHERE id = %s", (bad_ver,)
+    )
+    assert bad_status == "failed"
+    assert bad_error  # 사유 기록
+
+    [(ok_status,)] = _fetch(
+        conn, "SELECT status FROM document_versions WHERE id = %s", (ok_ver,)
+    )
+    assert ok_status == "ready"  # 뒤 이벤트(정상 문서)가 계속 처리되어야 한다
+
+    assert _fetch(
+        conn, "SELECT count(*) FROM change_log WHERE processed_at IS NULL"
+    )[0][0] == 0
