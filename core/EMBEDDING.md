@@ -1,17 +1,26 @@
 # core 임베딩 파이프라인 설계
 
 승인일: 2026-07-14. 결정: 문단 우선 청킹 / 워커 단일 경로 / fake 주입 + 실모델 1건.
+갱신 2026-07-30: 암호화 경로 반영 (설계: `../docs/superpowers/specs/2026-07-29-aria-문서암호화-design.md`).
 
 ## 데이터 흐름
 
 ```
-(업로드 API: version INSERT만) → 트리거 → change_log
-→ worker.process_pending: full_text → chunk() → embed() → chunks INSERT
+(업로드 API: 본문 암호화 후 version INSERT) → 트리거 → change_log
+→ worker.process_pending: full_text 복호화 → chunk() → embed() → 청크 암호화 후 INSERT
 → status: pending → embedding → ready | failed
-→ latest_ready_versions 뷰 → MCP 검색
+→ latest_ready_versions 뷰 → 검색 시 복호화 → REST /search · MCP
 ```
 
 신규 업로드와 CDC 재임베딩이 같은 경로 1개를 탄다. 업로드 직후 검색은 폴링 주기(수 초)만큼 늦는다.
+
+**암호화가 임베딩에 미치는 영향은 없다.** 복호화는 DB 안에서(`pgp_sym_decrypt`) 끝나므로
+청킹·임베딩은 평문 `str`을 그대로 받는다. 암호문을 임베딩하면 검색이 무의미해지므로
+이 점을 테스트로 못박아 두었다(`test_embedding_uses_decrypted_text_not_ciphertext` —
+fake embed가 텍스트 길이를 벡터에 새기는 성질을 이용해 입력이 평문이었음을 증명).
+
+`embedding` 컬럼은 암호화하지 않는다 — 암호문 간 거리는 무의미해 유사도 검색 자체가 불가능해진다.
+반대로 `content`가 암호문이어도 벡터 검색은 `embedding`만 보므로 영향을 받지 않는다.
 
 ## 모듈
 
