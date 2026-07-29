@@ -194,6 +194,36 @@ pgaudit.log_catalog = off        # 노이즈 감소
 
 `pgaudit`은 이미 preload 목록에 포함되어 있어 확장 추가 작업은 불필요하다.
 
+#### 적용 결과 (2026-07-30 실측)
+
+```bash
+patronictl -c /home/opensql/etc/patroni/patroni.yml edit-config --force \
+  -p 'pgaudit.log=write, ddl, role' -p 'pgaudit.log_catalog=off' -p 'pgaudit.log_parameter=off'
+```
+
+`postgresql.conf`를 직접 고치지 않았고 `shared_preload_libraries`도 건드리지 않았다. 적용 후
+Patroni 클러스터는 정상(`Leader / running`).
+
+**키 유출 통제가 실제로 작동함을 실증했다.** 문서 업로드 시 감사로그에 남는 것:
+
+```
+AUDIT: SESSION,20,1,WRITE,INSERT,,,"INSERT INTO chunks (...)
+  VALUES ($1, $2, pgp_sym_encrypt($3, $4, 'cipher-algo=aria256'), $5::vector)",<not logged>
+```
+
+키는 `$4` 플레이스홀더로만 남고 파라미터는 `<not logged>`다 — 로그 전체를 키 문자열로 검색해
+**0건**을 확인했다.
+
+반대로 `pgaudit.log_parameter=on`이면 **키가 평문으로 로그에 남는다**(세션 한정으로 검증 후 즉시
+원복). 이 설정을 켜지 말아야 하는 이유가 추측이 아니라 실측으로 확인된 셈이다.
+
+> **운영 주의**: 이 검증을 재현할 때는 반드시 **버리는 키**를 쓸 것. 2026-07-30 검증에서 실제
+> 운영 키를 사용해 로그에 노출시키는 실수가 있었고, 로그 스크럽 + 키 교체 + 데모 DB 재시딩으로
+> 수습했다. 노출된 키는 폐기가 원칙이다.
+
+`auto_explain`은 OpenSQL VM의 `shared_preload_libraries`에 **없음**을 확인했다(위 통제 표의
+미확인 항목 해소). 다만 나중에 누가 추가하면 플랜 텍스트로 키가 샐 수 있으므로 표의 경고는 유지한다.
+
 ## 인터페이스 영향
 
 `docs/INTERFACES.md`가 정의하는 계약은 **parser → core 경계**(`parse(file_path) -> ParsedDoc`)
