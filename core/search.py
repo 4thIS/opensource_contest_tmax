@@ -2,6 +2,8 @@
 
 import psycopg
 
+from core import crypto
+
 MAX_TOP_K = 20
 
 
@@ -13,14 +15,15 @@ def search_chunks(
     vec = "[" + ",".join(map(str, query_vec)) + "]"
     with conn.cursor() as cur:
         cur.execute(
-            """SELECT d.id, d.filename, lv.version_no, c.chunk_index, c.content,
+            f"""SELECT d.id, d.filename, lv.version_no, c.chunk_index,
+                      {crypto.decrypt_sql("c.content")},
                       1 - (c.embedding <=> %s::vector) AS score
                FROM chunks c
                JOIN latest_ready_versions lv ON c.version_id = lv.id
                JOIN documents d ON d.id = lv.document_id
                ORDER BY c.embedding <=> %s::vector
                LIMIT %s""",
-            (vec, vec, top_k),
+            (crypto.enc_key(), vec, vec, top_k),
         )
         return [
             {

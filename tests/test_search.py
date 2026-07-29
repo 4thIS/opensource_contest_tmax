@@ -4,11 +4,19 @@ import os
 
 import pytest
 
+from core import crypto
+
 psycopg = pytest.importorskip("psycopg")
 
 DSN = os.environ.get(
     "TEST_DATABASE_URL", "postgresql://postgres:dev@localhost:5436/opensql_doc"
 )
+
+
+@pytest.fixture(autouse=True)
+def _test_enc_key(monkeypatch):
+    """테스트 전용 더미 키 — 실제 운영 키는 .env에만 둔다."""
+    monkeypatch.setenv("DOC_ENC_KEY", "test-only-dummy-key-not-for-production")
 
 
 def _db_available() -> bool:
@@ -71,9 +79,9 @@ def _make_version(c, filename, version_no=1, status="ready", doc_id=None):
 def _add_chunk(c, ver_id, idx, content, vec):
     with c.cursor() as cur:
         cur.execute(
-            """INSERT INTO chunks (version_id, chunk_index, content, embedding)
-               VALUES (%s, %s, %s, %s::vector)""",
-            (ver_id, idx, content, _vec(vec)),
+            f"""INSERT INTO chunks (version_id, chunk_index, content, embedding)
+               VALUES (%s, %s, {crypto.encrypt_sql()}, %s::vector)""",
+            (ver_id, idx, content, crypto.enc_key(), _vec(vec)),
         )
     c.commit()
 
@@ -154,3 +162,18 @@ def test_filter_relevant_empty_input():
     from core.search import filter_relevant
 
     assert filter_relevant([]) == []
+
+
+def test_search_returns_decrypted_plaintext(conn):
+    """검색 결과의 content는 평문 str이어야 한다 — 암호문을 그대로 주면 쓸 수 없다."""
+    from core.search import search_chunks
+
+    _, ver_id = _make_version(conn, "scholarship.pdf")
+    _add_chunk(conn, ver_id, 0, "장학금 신청 자격은 다음과 같다.", _unit(0))
+
+    results = search_chunks(conn, _unit(0), top_k=1)
+
+    assert results, "결과가 있어야 한다"
+    content = results[0]["content"]
+    assert isinstance(content, str), f"str이어야 하는데 {type(content).__name__}"
+    assert "장학금" in content

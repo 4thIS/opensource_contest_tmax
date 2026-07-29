@@ -25,6 +25,12 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _test_enc_key(monkeypatch):
+    """테스트 전용 더미 키 — 실제 운영 키는 .env에만 둔다."""
+    monkeypatch.setenv("DOC_ENC_KEY", "test-only-dummy-key-not-for-production")
+
+
 @pytest.fixture()
 def client():
     from fastapi.testclient import TestClient
@@ -225,3 +231,51 @@ def test_demo_page_served(client):
     res = client.get("/demo")
     assert res.status_code == 200
     assert "text/html" in res.headers["content-type"]
+
+
+def test_full_text_is_encrypted_not_plaintext(client):
+    """DB에 원문이 평문으로 남지 않는다 — 암호화의 직접 증거."""
+    plaintext = "대외비 임원 명단과 급여 정보"
+    _upload(client, content=plaintext.encode("utf-8"), name="secret.txt")
+
+    with psycopg.connect(DSN) as c, c.cursor() as cur:
+        cur.execute("SELECT full_text FROM document_versions ORDER BY id DESC LIMIT 1")
+        stored = cur.fetchone()[0]
+
+    assert stored is not None
+    assert isinstance(stored, (bytes, memoryview)), "BYTEA로 저장되어야 한다"
+    assert plaintext.encode("utf-8") not in bytes(stored), "평문이 그대로 남아 있다"
+
+
+def test_encrypted_full_text_round_trips(client):
+    """키가 있으면 원문을 되찾을 수 있다."""
+    from core import crypto
+
+    plaintext = "회칙 제1조 목적"
+    _upload(client, content=plaintext.encode("utf-8"), name="rules.txt")
+
+    with psycopg.connect(DSN) as c, c.cursor() as cur:
+        cur.execute(
+            f"""SELECT {crypto.decrypt_sql("full_text")} FROM document_versions
+                ORDER BY id DESC LIMIT 1""",
+            (crypto.enc_key(),),
+        )
+        assert cur.fetchone()[0] == plaintext
+
+
+def test_wrong_key_cannot_decrypt(client):
+    """키가 틀리면 조용히 깨진 값이 아니라 명시적 에러가 난다."""
+    from core import crypto
+
+    _upload(client, content=b"some content", name="x.txt")
+
+    # 예외 클래스·SQLSTATE는 VM에서 실측 확인함:
+    #   psycopg.errors.ExternalRoutineInvocationException / 39000 / "Wrong key or corrupt data"
+    with psycopg.connect(DSN) as c, c.cursor() as cur:
+        with pytest.raises(psycopg.errors.ExternalRoutineInvocationException):
+            cur.execute(
+                f"""SELECT {crypto.decrypt_sql("full_text")} FROM document_versions
+                    ORDER BY id DESC LIMIT 1""",
+                ("완전히-다른-키",),
+            )
+            cur.fetchone()

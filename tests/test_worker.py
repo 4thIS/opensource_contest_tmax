@@ -4,6 +4,8 @@ import os
 
 import pytest
 
+from core import crypto
+
 psycopg = pytest.importorskip("psycopg")
 
 DSN = os.environ.get(
@@ -33,6 +35,12 @@ def broken_embed(texts):
     raise RuntimeError("모델 죽음")
 
 
+@pytest.fixture(autouse=True)
+def _test_enc_key(monkeypatch):
+    """테스트 전용 더미 키 — 실제 운영 키는 .env에만 둔다."""
+    monkeypatch.setenv("DOC_ENC_KEY", "test-only-dummy-key-not-for-production")
+
+
 @pytest.fixture()
 def conn():
     from core.db import get_conn, init_schema
@@ -57,9 +65,27 @@ def _upload(c, text="첫 문단이다.\n\n둘째 문단이다.", filename="a.pdf
         )
         doc_id = cur.fetchone()[0]
         cur.execute(
-            """INSERT INTO document_versions (document_id, version_no, content_hash, full_text)
-               VALUES (%s, 1, %s, %s) RETURNING id""",
-            (doc_id, f"hash-{filename}", text),
+            f"""INSERT INTO document_versions (document_id, version_no, content_hash, full_text)
+               VALUES (%s, 1, %s, {crypto.encrypt_sql()}) RETURNING id""",
+            (doc_id, f"hash-{filename}", text, crypto.enc_key()),
+        )
+        ver_id = cur.fetchone()[0]
+    c.commit()
+    return doc_id, ver_id
+
+
+def _upload_with_wrong_key(c, text="다른 키로 저장된 문서다.", filename="bad.pdf"):
+    """정상 키가 아닌 다른 키로 암호화해 저장 — 복호화 실패(키 불일치)를 재현."""
+    with c.cursor() as cur:
+        cur.execute(
+            "INSERT INTO documents (filename, filetype) VALUES (%s, 'pdf') RETURNING id",
+            (filename,),
+        )
+        doc_id = cur.fetchone()[0]
+        cur.execute(
+            f"""INSERT INTO document_versions (document_id, version_no, content_hash, full_text)
+               VALUES (%s, 1, %s, {crypto.encrypt_sql()}) RETURNING id""",
+            (doc_id, f"hash-{filename}", text, "some-other-key-not-the-real-one"),
         )
         ver_id = cur.fetchone()[0]
     c.commit()
@@ -106,8 +132,10 @@ def test_content_update_reembeds_and_replaces_chunks(conn):
 
     with conn.cursor() as cur:
         cur.execute(
-            "UPDATE document_versions SET full_text = '새로운 내용이다.', content_hash = 'h2' WHERE id = %s",
-            (ver_id,),
+            f"""UPDATE document_versions
+               SET full_text = {crypto.encrypt_sql()}, content_hash = 'h2'
+               WHERE id = %s""",
+            ("새로운 내용이다.", crypto.enc_key(), ver_id),
         )
     conn.commit()
     n = process_pending(conn, fake_embed, model_name="fake-model")
@@ -115,7 +143,11 @@ def test_content_update_reembeds_and_replaces_chunks(conn):
     assert n == 1
     contents = [
         r[0]
-        for r in _fetch(conn, "SELECT content FROM chunks WHERE version_id = %s", (ver_id,))
+        for r in _fetch(
+            conn,
+            f"SELECT {crypto.decrypt_sql('content')} FROM chunks WHERE version_id = %s",
+            (crypto.enc_key(), ver_id),
+        )
     ]
     assert contents == ["새로운 내용이다."]  # 옛 청크는 교체됨
 
@@ -193,3 +225,82 @@ def test_ready_version_visible_in_latest_view(conn):
     assert _fetch(
         conn, "SELECT id FROM latest_ready_versions WHERE document_id = %s", (doc_id,)
     ) == [(ver_id,)]
+
+
+def test_chunk_content_is_encrypted_not_plaintext(conn):
+    """청크 본문도 암호화된다 — 청크를 이어 붙이면 사실상 원문이므로."""
+    from core.worker import process_pending
+
+    _upload(conn, text="대외비 임원 명단이다.\n\n둘째 문단이다.")
+    process_pending(conn, fake_embed, model_name="fake-model")
+
+    rows = _fetch(conn, "SELECT content FROM chunks ORDER BY chunk_index")
+    assert rows, "청크가 생성되어야 한다"
+    for (stored,) in rows:
+        assert isinstance(stored, (bytes, memoryview)), "BYTEA로 저장되어야 한다"
+        assert "대외비".encode("utf-8") not in bytes(stored), "평문이 그대로 남아 있다"
+
+
+def test_chunk_content_round_trips(conn):
+    """키가 있으면 청크 원문을 되찾을 수 있다."""
+    from core import crypto
+    from core.worker import process_pending
+
+    _upload(conn, text="첫 문단이다.\n\n둘째 문단이다.")
+    process_pending(conn, fake_embed, model_name="fake-model")
+
+    decrypted = _fetch(
+        conn,
+        f"SELECT {crypto.decrypt_sql('content')} FROM chunks ORDER BY chunk_index",
+        (crypto.enc_key(),),
+    )
+    joined = " ".join(r[0] for r in decrypted)
+    assert "첫 문단이다." in joined
+    assert "둘째 문단이다." in joined
+
+
+def test_embedding_uses_decrypted_text_not_ciphertext(conn):
+    """임베딩 입력이 평문이어야 한다 — 암호문을 임베딩하면 검색이 무의미해진다.
+
+    fake_embed는 텍스트 길이를 벡터 첫 성분에 새긴다. 암호문(수천 바이트)을
+    임베딩했다면 그 값이 평문 길이와 크게 달라진다.
+    """
+    from core.worker import process_pending
+
+    text = "짧은 문단이다."
+    _upload(conn, text=text)
+    process_pending(conn, fake_embed, model_name="fake-model")
+
+    rows = _fetch(conn, "SELECT embedding FROM chunks ORDER BY chunk_index LIMIT 1")
+    first_component = float(rows[0][0].strip("[]").split(",")[0])
+    assert first_component == float(len(text)), (
+        f"임베딩 입력 길이가 {first_component} — 평문 길이 {len(text)}와 다르다"
+    )
+
+
+def test_decrypt_failure_isolated_and_queue_continues(conn):
+    """복호화 SELECT가 try 밖에 있으면 키 불일치 예외가 process_pending을 뚫고 나가
+    이후 이벤트(정상 문서 포함)가 영원히 처리되지 못한다 — 큐 영구 정지 회귀 테스트.
+    """
+    from core.worker import process_pending
+
+    _, bad_ver = _upload_with_wrong_key(conn)
+    _, ok_ver = _upload(conn, text="정상 문서다.", filename="ok.pdf")
+
+    n = process_pending(conn, fake_embed, model_name="fake-model")  # 예외를 던지면 안 됨
+
+    assert n == 2  # 두 이벤트 모두 로그 처리됨 (무한 재시도 방지)
+    [(bad_status, bad_error)] = _fetch(
+        conn, "SELECT status, error FROM document_versions WHERE id = %s", (bad_ver,)
+    )
+    assert bad_status == "failed"
+    assert bad_error  # 사유 기록
+
+    [(ok_status,)] = _fetch(
+        conn, "SELECT status FROM document_versions WHERE id = %s", (ok_ver,)
+    )
+    assert ok_status == "ready"  # 뒤 이벤트(정상 문서)가 계속 처리되어야 한다
+
+    assert _fetch(
+        conn, "SELECT count(*) FROM change_log WHERE processed_at IS NULL"
+    )[0][0] == 0

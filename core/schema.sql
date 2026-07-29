@@ -2,6 +2,26 @@
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
+-- 암호화 확장: opencrypto(OpenSQL, ARIA·SEED 지원)를 우선하고 없으면 pgcrypto(순정 PG).
+-- 둘은 같은 함수명을 export해 공존할 수 없다 — 반드시 하나만 설치한다.
+DO $$
+BEGIN
+    -- IF NOT EXISTS만으로는 부족하다: 존재 조회와 CREATE 사이에 원자성이 없어
+    -- 두 커넥션이 동시에 이 블록을 실행하면 둘 다 "없음"을 보고 둘 다 생성을
+    -- 시도해 UniqueViolation(pg_extension_name_index)이 난다(실측 확인).
+    -- advisory lock으로 이 블록 전체를 직렬화해 경쟁을 원천 차단한다.
+    PERFORM pg_advisory_xact_lock(hashtext('opensql_crypto_extension'));
+
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname IN ('opencrypto', 'pgcrypto')) THEN
+        RETURN;  -- 이미 하나 설치됨
+    ELSIF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'opencrypto') THEN
+        CREATE EXTENSION IF NOT EXISTS opencrypto;
+    ELSE
+        CREATE EXTENSION IF NOT EXISTS pgcrypto;
+    END IF;
+END
+$$;
+
 CREATE TABLE IF NOT EXISTS documents (
     id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     filename   TEXT NOT NULL,
@@ -14,7 +34,7 @@ CREATE TABLE IF NOT EXISTS document_versions (
     document_id     BIGINT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
     version_no      INT NOT NULL,
     content_hash    TEXT NOT NULL,
-    full_text       TEXT,
+    full_text       BYTEA,
     page_count      INT,
     status          TEXT NOT NULL DEFAULT 'pending'
                     CHECK (status IN ('pending', 'embedding', 'ready', 'failed')),
@@ -28,7 +48,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     version_id  BIGINT NOT NULL REFERENCES document_versions(id) ON DELETE CASCADE,
     chunk_index INT NOT NULL,
-    content     TEXT NOT NULL,
+    content     BYTEA NOT NULL,
     embedding   VECTOR(1024) NOT NULL,  -- BGE-M3 dense
     UNIQUE (version_id, chunk_index)
 );
@@ -56,10 +76,9 @@ BEGIN
         INSERT INTO change_log (version_id, op) VALUES (NEW.id, 'insert');
         RETURN NEW;
     ELSIF TG_OP = 'UPDATE' THEN
-        -- 내용이 바뀐 경우만 기록. status 등 메타 갱신을 기록하면
-        -- 워커의 status='ready' UPDATE가 다시 로그를 낳아 재임베딩 무한루프가 된다.
-        IF OLD.content_hash IS DISTINCT FROM NEW.content_hash
-           OR OLD.full_text IS DISTINCT FROM NEW.full_text THEN
+        -- content_hash(평문 SHA-256)만 비교한다. full_text는 암호문이라 같은 내용도
+        -- 매번 다른 바이트가 되어 비교가 항상 참이 된다 — 재임베딩 무한루프의 원인.
+        IF OLD.content_hash IS DISTINCT FROM NEW.content_hash THEN
             INSERT INTO change_log (version_id, op) VALUES (NEW.id, 'update');
         END IF;
         RETURN NEW;
