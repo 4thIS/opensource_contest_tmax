@@ -34,11 +34,13 @@ while IFS= read -r f; do
 done <<< "$staged"
 
 # 3) 내용 기반 차단 — 자격증명 대입문
-if git diff --cached -U0 | grep -qE '^\+.*(ACCESS_KEY|SECRET_KEY|SECRET_ACCESS|API_KEY|PRIVATE_KEY)[[:space:]]*=[[:space:]]*["'\'']?[A-Za-z0-9+/=_-]{16,}'; then
+# ENC_KEY: 문서 암호화 키(DOC_ENC_KEY). 유출 시 DB의 모든 문서가 복호화된다.
+CRED_PAT='(ACCESS_KEY|SECRET_KEY|SECRET_ACCESS|API_KEY|PRIVATE_KEY|ENC_KEY|ENCRYPTION_KEY)'
+if git diff --cached -U0 | grep -qE "^\+.*${CRED_PAT}[[:space:]]*=[[:space:]]*[\"']?[A-Za-z0-9+/=_-]{16,}"; then
     report "자격증명으로 보이는 문자열이 추가됨"
     # 변수명만 보여준다 — 값을 출력하면 훅 자체가 비밀을 터미널·CI 로그에 흘린다.
     git diff --cached -U0 \
-        | grep -oE '(ACCESS_KEY|SECRET_KEY|SECRET_ACCESS|API_KEY|PRIVATE_KEY)[[:space:]]*=' \
+        | grep -oE "${CRED_PAT}[[:space:]]*=" \
         | sort -u | sed 's/^/  해당 변수: /' | head -5
 fi
 
