@@ -9,9 +9,9 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_extension WHERE extname IN ('opencrypto', 'pgcrypto')) THEN
         RETURN;  -- 이미 하나 설치됨
     ELSIF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'opencrypto') THEN
-        CREATE EXTENSION opencrypto;
+        CREATE EXTENSION IF NOT EXISTS opencrypto;
     ELSE
-        CREATE EXTENSION pgcrypto;
+        CREATE EXTENSION IF NOT EXISTS pgcrypto;
     END IF;
 END
 $$;
