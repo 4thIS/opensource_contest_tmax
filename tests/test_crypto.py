@@ -89,16 +89,18 @@ def test_decrypt_sql_references_column(monkeypatch):
     assert sql.count("%s") == 1  # 키만 바인딩
 
 
-def test_encrypt_sql_contains_s2k_hardening_options(monkeypatch):
-    """리뷰 지적 1 — 기본 S2K(SHA-1, 94,208회)는 짧은 키에 취약하다.
+def test_encrypt_sql_contains_s2k_options(monkeypatch):
+    """S2K는 SHA-256을 쓰고 반복 횟수를 명시한다 — 기본 SHA-1을 쓰지 않는다.
 
-    SHA-256·OpenPGP 최대 반복(65,011,712회)으로 강화한다. 두 값 모두 고정 리터럴이며
-    외부 입력이 섞이지 않는다(cipher_algo()와 동일한 신뢰 경계).
+    반복 횟수를 최대값(65,011,712)으로 올리지 않는다: 32자 이상 무작위 키를 강제하므로
+    무차별 대입 위협이 이미 없는데, 최대값은 복호화를 146배 느리게 만든다
+    (실측 2057ms vs 14ms). 검색이 청크를 복호화하므로 그 비용이 응답 시간이 된다.
     """
     monkeypatch.setenv("DOC_CIPHER_ALGO", "aes256")
     sql = crypto.encrypt_sql()
     assert "s2k-digest-algo=sha256" in sql
-    assert "s2k-count=65011712" in sql
+    assert "s2k-count=65536" in sql
+    assert "65011712" not in sql, "최대 반복은 성능 대가가 너무 크다"
 
 
 # --- ARIA 전용 왕복 테스트 (DB 필요, 이 테스트에만 skip 게이트 적용) ---
