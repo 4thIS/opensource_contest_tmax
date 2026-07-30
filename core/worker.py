@@ -103,15 +103,28 @@ def _embed_version(
 
 
 def run_forever(dsn: str, interval: float = 3.0) -> None:
-    """폴링 루프. 임베더는 여기서 1회 생성해 재사용한다."""
-    from core.db import get_conn
+    """폴링 루프. 커넥션이 끊기면 다시 붙고, 임베더는 재사용한다.
+
+    임베더 생성은 루프 밖이다 — BGE-M3 로딩이 비싸므로(약 21초) 재접속마다
+    다시 만들면 안 된다. 커넥션 획득만 루프 안으로 들어온다.
+
+    connect_with_retry가 예산을 소진해 던지는 예외는 잡지 않는다. 잡으면
+    무한 루프가 되어 예산 상한이 무의미해지고 설정 오류가 숨는다.
+    """
+    from core.db import connect_with_retry
     from core.embedding import Embedder
 
     embedder = Embedder()
-    with get_conn(dsn) as conn:
-        while True:
-            if process_pending(conn, embedder.embed, embedder.model_name) == 0:
-                time.sleep(interval)
+    while True:
+        conn = connect_with_retry(dsn)  # 예산 소진 시 예외 전파 → 프로세스 종료
+        try:
+            with conn:
+                while True:
+                    if process_pending(conn, embedder.embed, embedder.model_name) == 0:
+                        time.sleep(interval)
+        except psycopg.OperationalError:
+            # DB 재시작·페일오버로 커넥션이 끊겼다. 다시 붙는다.
+            continue
 
 
 def main(argv: list[str] | None = None) -> int:
