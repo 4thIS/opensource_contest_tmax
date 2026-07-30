@@ -279,3 +279,67 @@ def test_wrong_key_cannot_decrypt(client):
                 ("완전히-다른-키",),
             )
             cur.fetchone()
+
+
+# --- 삭제 (CRUD의 D) ---
+
+
+def test_delete_removes_document_and_chunks(client):
+    """문서를 지우면 버전·청크가 CASCADE로 함께 지워진다."""
+    doc_id = _upload(client).json()["document_id"]
+
+    res = client.delete(f"/documents/{doc_id}")
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["document_id"] == doc_id
+    assert body["deleted_versions"] == 1
+
+    with psycopg.connect(DSN) as c, c.cursor() as cur:
+        cur.execute("SELECT count(*) FROM documents WHERE id = %s", (doc_id,))
+        assert cur.fetchone()[0] == 0
+        cur.execute("SELECT count(*) FROM document_versions WHERE document_id = %s", (doc_id,))
+        assert cur.fetchone()[0] == 0, "버전이 CASCADE로 지워져야 한다"
+
+
+def test_delete_leaves_cdc_delete_event(client):
+    """삭제도 변경 로그에 남는다 — 감사 추적이 끊기면 안 된다.
+
+    change_log에 version_id FK를 걸지 않은 이유가 이것이다(core/SCHEMA.md):
+    이미 삭제된 버전 id를 기록으로 남긴다.
+    """
+    doc_id = _upload(client).json()["document_id"]
+
+    with psycopg.connect(DSN) as c, c.cursor() as cur:
+        cur.execute("DELETE FROM change_log")  # 업로드 이벤트 제거 — 삭제만 관찰
+        c.commit()
+
+    client.delete(f"/documents/{doc_id}")
+
+    with psycopg.connect(DSN) as c, c.cursor() as cur:
+        cur.execute("SELECT op FROM change_log")
+        assert [r[0] for r in cur.fetchall()] == ["delete"]
+
+
+def test_delete_all_versions_of_multi_version_document(client):
+    """버전이 여러 개면 전부 지워지고 이벤트도 버전마다 남는다."""
+    doc_id = _upload(client).json()["document_id"]
+    client.post(
+        f"/documents/{doc_id}/versions",
+        files={"file": ("v2.txt", b"different content here.", "text/plain")},
+    )
+
+    with psycopg.connect(DSN) as c, c.cursor() as cur:
+        cur.execute("DELETE FROM change_log")
+        c.commit()
+
+    res = client.delete(f"/documents/{doc_id}")
+
+    assert res.json()["deleted_versions"] == 2
+    with psycopg.connect(DSN) as c, c.cursor() as cur:
+        cur.execute("SELECT count(*) FROM change_log WHERE op = 'delete'")
+        assert cur.fetchone()[0] == 2, "버전마다 delete 이벤트가 남는다"
+
+
+def test_delete_missing_document_returns_404(client):
+    assert client.delete("/documents/99999").status_code == 404
