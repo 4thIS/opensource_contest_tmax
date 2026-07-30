@@ -129,6 +129,36 @@ async def upload_new_version(
     }
 
 
+@app.delete("/documents/{doc_id}")
+def delete_document(doc_id: int, conn=Depends(get_db)):
+    """문서와 그 전 버전·청크를 삭제한다.
+
+    FK CASCADE로 versions → chunks가 함께 지워지고, versions의 DELETE 트리거가
+    `change_log`에 `op='delete'` 이벤트를 남긴다(CASCADE도 행 트리거를 발동시킨다 —
+    실측 확인). 워커는 그 이벤트를 보고 로그를 처리 완료로 찍는다. 청크는 이미
+    CASCADE로 지워졌으므로 워커가 따로 할 일은 없다.
+
+    change_log에는 version_id FK가 없다 — 이미 삭제된 버전 id를 감사 기록으로
+    남기기 위한 의도적 설계다(core/SCHEMA.md).
+    """
+    with conn.cursor() as cur:
+        cur.execute("SELECT filename FROM documents WHERE id = %s", (doc_id,))
+        row = cur.fetchone()
+        if row is None:
+            raise HTTPException(404, "문서 없음")
+        cur.execute(
+            "SELECT count(*) FROM document_versions WHERE document_id = %s", (doc_id,)
+        )
+        version_count = cur.fetchone()[0]
+        cur.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+    conn.commit()
+    return {
+        "document_id": doc_id,
+        "filename": row[0],
+        "deleted_versions": version_count,
+    }
+
+
 @app.get("/documents")
 def list_documents(conn=Depends(get_db)):
     with conn.cursor() as cur:
