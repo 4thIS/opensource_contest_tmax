@@ -177,3 +177,76 @@ def test_search_returns_decrypted_plaintext(conn):
     content = results[0]["content"]
     assert isinstance(content, str), f"str이어야 하는데 {type(content).__name__}"
     assert "장학금" in content
+
+
+# --- 절대 하한 (무관 질의에 그럴듯한 오답을 주지 않는다) ---
+
+
+def test_min_score_default_is_measured_value(monkeypatch):
+    from core.search import DEFAULT_MIN_SCORE, min_score
+
+    monkeypatch.delenv("SEARCH_MIN_SCORE", raising=False)
+    assert min_score() == DEFAULT_MIN_SCORE == 0.47
+
+
+def test_min_score_from_env(monkeypatch):
+    from core.search import min_score
+
+    monkeypatch.setenv("SEARCH_MIN_SCORE", "0.6")
+    assert min_score() == 0.6
+
+
+def test_min_score_rejects_garbage(monkeypatch):
+    from core.search import min_score
+
+    monkeypatch.setenv("SEARCH_MIN_SCORE", "높게")
+    with pytest.raises(ValueError, match="SEARCH_MIN_SCORE"):
+        min_score()
+
+
+def test_filter_drops_everything_below_floor(monkeypatch):
+    """무관 질의는 빈 결과를 준다 — 실측된 무관 질의 점수대(0.32~0.47)를 쓴다."""
+    from core.search import filter_relevant
+
+    monkeypatch.delenv("SEARCH_MIN_SCORE", raising=False)
+    irrelevant = [{"score": 0.4682}, {"score": 0.4260}, {"score": 0.3987}]
+
+    assert filter_relevant(irrelevant) == []
+
+
+def test_relative_filter_alone_would_have_passed_them(monkeypatch):
+    """상대 비율만으로는 못 막는다는 것을 고정한다 — 절대 하한이 필요한 이유."""
+    from core.search import filter_relevant
+
+    monkeypatch.delenv("SEARCH_MIN_SCORE", raising=False)
+    irrelevant = [{"score": 0.2550}, {"score": 0.2479}]
+
+    # 1위의 97%라 비율(0.8) 검사는 통과한다
+    assert irrelevant[1]["score"] >= irrelevant[0]["score"] * 0.8
+    # 그래도 절대 하한이 걸러낸다
+    assert filter_relevant(irrelevant) == []
+
+
+def test_relevant_results_survive_floor(monkeypatch):
+    """정상 질의는 그대로 통과한다 — 실측된 관련 질의 최저값(0.4841) 포함."""
+    from core.search import filter_relevant
+
+    monkeypatch.delenv("SEARCH_MIN_SCORE", raising=False)
+    relevant = [{"score": 0.4841}, {"score": 0.4200}]
+
+    kept = filter_relevant(relevant)
+
+    assert len(kept) == 1, "하한 위 1건만 남고 하한 아래는 잘린다"
+    assert kept[0]["score"] == 0.4841
+
+
+def test_ratio_still_applies_above_floor(monkeypatch):
+    """하한을 넘긴 것들 사이에서는 상대 비율이 여전히 꼬리를 자른다."""
+    from core.search import filter_relevant
+
+    monkeypatch.setenv("SEARCH_MIN_SCORE", "0.1")
+    results = [{"score": 0.90}, {"score": 0.75}, {"score": 0.50}]
+
+    kept = filter_relevant(results)
+
+    assert [r["score"] for r in kept] == [0.90, 0.75], "0.50은 1위의 80% 미만"

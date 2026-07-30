@@ -1,10 +1,39 @@
 """pgvector 유사도 검색 (설계: core/MCP.md). MCP 레이어와 분리해 단독 테스트한다."""
 
+import os
+
 import psycopg
 
 from core import crypto
 
 MAX_TOP_K = 20
+
+# 이 점수 미만은 질의와 무관한 것으로 보고 버린다.
+#
+# 실측 근거(2026-07-30, 회칙 문서 1건·30청크, 질의 30개):
+#   문서에 있는 내용을 묻는 질의 15개: 최저 0.4841
+#   문서와 무관한 질의 15개("파이썬 리스트 정렬" 등): 최고 0.4682
+#   → 0.47~0.48이 완전 분리 구간. 정상 질의 쪽에 여유를 두어 0.47을 택했다.
+#
+# 절대 하한이 필요한 이유: 상대 비율(filter_relevant)만으로는 무관 질의를 막을 수 없다.
+# 무관 질의도 top_k를 채워 반환하고 그 안에서는 점수가 서로 비슷해 비율 검사를 통과한다.
+#
+# 상대 격차(1위−중앙값)나 z점수로 판별하는 방법도 측정했으나 **분리에 실패했다**
+# — 무관 질의가 오히려 더 튀는 경우가 있었다(파이썬 질의 z=3.35 > 정상 질의 z=2.24).
+#
+# 코퍼스가 바뀌면 분포도 바뀐다. 환경변수로 조정할 수 있게 두었다.
+DEFAULT_MIN_SCORE = 0.47
+
+
+def min_score() -> float:
+    """SEARCH_MIN_SCORE 환경변수, 미설정 시 실측 기반 기본값."""
+    raw = os.environ.get("SEARCH_MIN_SCORE")
+    if raw is None or not raw.strip():
+        return DEFAULT_MIN_SCORE
+    try:
+        return float(raw)
+    except ValueError:
+        raise ValueError(f"SEARCH_MIN_SCORE는 실수여야 합니다: {raw!r}") from None
 
 
 def search_chunks(
@@ -39,15 +68,24 @@ def search_chunks(
 
 
 def filter_relevant(results: list[dict], ratio: float = 0.8) -> list[dict]:
-    """1위 점수 대비 ratio 미만인 꼬리 결과를 잘라낸다 (무관 청크 노출 방지).
+    """무관한 결과를 두 단계로 걸러낸다.
 
-    벡터 검색은 항상 top_k개를 채워 반환하므로, 점수 격차가 큰 꼬리는
-    질의와 사실상 무관하다. 실측(2026-07-21): 정답 0.693 vs 무관 0.548.
+    1) 절대 하한(min_score) — 질의 자체가 문서와 무관하면 전부 버려 빈 결과를 준다.
+       "문서에 없는 내용"에 대해 그럴듯한 오답을 주는 것보다 없다고 답하는 게 정직하다.
+    2) 상대 비율(ratio) — 1위와 격차가 큰 꼬리를 잘라낸다.
+
+    상대 비율만으로는 1)을 대체할 수 없다: 무관 질의도 top_k를 채워 반환하고
+    그 안에서는 점수가 서로 비슷해 비율 검사를 통과한다(실측: "김철수 연락처"가
+    0.2550/0.2479로 97% 비율을 만족해 2건이 반환됐다).
     """
     if not results:
         return []
-    cutoff = results[0]["score"] * ratio
-    return [r for r in results if r["score"] >= cutoff]
+    floor = min_score()
+    kept = [r for r in results if r["score"] >= floor]
+    if not kept:
+        return []
+    cutoff = kept[0]["score"] * ratio
+    return [r for r in kept if r["score"] >= cutoff]
 
 
 def get_document(conn: psycopg.Connection, document_id: int) -> dict | None:
