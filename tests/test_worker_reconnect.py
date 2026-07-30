@@ -124,3 +124,68 @@ def test_permanent_looking_error_also_bounded(monkeypatch):
         db.connect_with_retry(
             "postgresql://u@h/d", max_elapsed=3.0, _sleep=clock.sleep, _now=clock.now
         )
+
+
+def test_run_forever_reconnects_and_keeps_embedder(monkeypatch):
+    """커넥션이 끊기면 다시 붙고, 임베더는 재로딩하지 않는다.
+
+    임베더 재로딩(BGE-M3 약 21초)을 피하는 것이 이 구조의 핵심 이득이다.
+    """
+    from core import worker
+
+    embedders = []
+
+    class _FakeEmbedder:
+        model_name = "fake"
+
+        def __init__(self):
+            embedders.append(self)
+
+        def embed(self, texts):
+            return [[0.0] * 1024 for _ in texts]
+
+    monkeypatch.setattr("core.embedding.Embedder", _FakeEmbedder)
+
+    conns = []
+    monkeypatch.setattr(
+        db, "connect_with_retry", lambda *a, **k: conns.append(_FakeConn()) or conns[-1]
+    )
+
+    state = {"n": 0}
+
+    def fake_process(conn, embed, model_name, limit=10):
+        state["n"] += 1
+        if state["n"] == 1:
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+        raise KeyboardInterrupt  # 테스트 종료 수단
+
+    monkeypatch.setattr(worker, "process_pending", fake_process)
+
+    with pytest.raises(KeyboardInterrupt):
+        worker.run_forever("postgresql://u@h/d", interval=0)
+
+    assert len(conns) == 2, "끊긴 뒤 새 커넥션을 얻어야 한다"
+    assert len(embedders) == 1, "임베더는 한 번만 만든다 (재로딩 금지)"
+
+
+def test_run_forever_gives_up_when_budget_exhausted(monkeypatch):
+    """예산 소진은 재접속 루프가 삼키지 않고 밖으로 올려야 한다.
+
+    삼키면 무한 루프가 되어 예산 상한이 무의미해진다.
+    """
+    from core import worker
+
+    class _FakeEmbedder:
+        model_name = "fake"
+
+        def embed(self, texts):
+            return []
+
+    monkeypatch.setattr("core.embedding.Embedder", lambda: _FakeEmbedder())
+
+    boom = psycopg.OperationalError("connection refused")
+    monkeypatch.setattr(db, "connect_with_retry", lambda *a, **k: (_ for _ in ()).throw(boom))
+
+    with pytest.raises(psycopg.OperationalError) as e:
+        worker.run_forever("postgresql://u@h/d", interval=0)
+    assert e.value is boom

@@ -26,6 +26,7 @@ def init_schema(conn: psycopg.Connection) -> None:
 INITIAL_BACKOFF = 0.5
 MAX_BACKOFF = 10.0
 DEFAULT_MAX_ELAPSED = 90.0
+CONNECT_TIMEOUT = 5  # 한 번의 시도가 예산을 잡아먹지 않게 하는 상한(초)
 
 
 def connect_with_retry(
@@ -50,13 +51,15 @@ def connect_with_retry(
     backoff = INITIAL_BACKOFF
     while True:
         try:
-            return psycopg.connect(target)
+            # connect_timeout 없이는 libpq가 무제한 대기한다 — SYN이 블랙홀되는
+            # 노드 장애에서 한 번의 시도가 예산을 임의로 초과해 재시도 자체가
+            # 무의미해진다(실측: 20초 넘게 미반환).
+            return psycopg.connect(target, connect_timeout=CONNECT_TIMEOUT)
         except psycopg.OperationalError:
             if _now() >= deadline:
                 raise
-            # 지터: 동시 재시도 몰림 방지. backoff 기준값은 상한 없이 계속 키우고
-            # 상한은 지터 적용 후 "최종 대기시간"에만 min()으로 씌운다 — 기준값
-            # 자체를 자르면 상한 도달 후 독립 난수 곱으로 대기시간이 역전되어
-            # 단조 증가가 깨진다(근거: task-1-report.md).
+            # 상한은 지터 적용 후 최종 대기시간에만 씌운다 — 기준값 자체를 자르면
+            # 상한 도달 후 대기시간이 역전되어 단조 증가가 깨진다.
+            # 대가: 상한 도달 후에는 지터가 사라져 대기가 정확히 MAX_BACKOFF로 고정된다.
             _sleep(min(backoff * (0.5 + random.random() * 0.5), MAX_BACKOFF))
             backoff *= 2
