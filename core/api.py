@@ -15,6 +15,10 @@ from core.search import filter_relevant, search_chunks
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 ALLOWED_TYPES = {"pdf", "docx", "hwp", "txt"}
 
+# 이 시간 넘게 미처리 이벤트가 쌓여 있으면 워커가 멈춘 것으로 본다.
+# 워커 폴링 주기(기본 3초)와 임베딩 시간(문서당 수 초)을 감안한 값.
+WORKER_STALE_SECONDS = 120
+
 app = FastAPI(title="opensql-doc-pipeline")
 
 
@@ -198,6 +202,61 @@ def changelog(limit: int = 20, conn=Depends(get_db)):
                 for r in cur.fetchall()
             ]
         }
+
+
+@app.get("/health")
+def health(response: Response):
+    """시스템 상태. DB가 죽어 있어도 응답해야 하므로 커넥션을 직접 다룬다.
+
+    임베딩 모델을 건드리지 않는다 — 헬스체크는 빨라야 하고, 모델 로딩(약 21초)이
+    끼면 모니터링 타임아웃에 걸린다.
+    """
+    import time
+
+    out: dict = {"status": "ok", "database": {"reachable": False}}
+    t0 = time.monotonic()
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """SELECT count(*) FILTER (WHERE processed_at IS NULL),
+                          max(processed_at)
+                   FROM change_log"""
+            )
+            pending, last_processed = cur.fetchone()
+            cur.execute("SELECT status, count(*) FROM document_versions GROUP BY status")
+            by_status = {r[0]: r[1] for r in cur.fetchall()}
+    except Exception as e:
+        # DB 불가용 자체가 헬스체크의 핵심 관측 대상이다 — 500으로 터뜨리지 않는다.
+        out["status"] = "unavailable"
+        out["database"]["error"] = f"{type(e).__name__}"
+        response.status_code = 503
+        return out
+
+    out["database"] = {
+        "reachable": True,
+        "latency_ms": round((time.monotonic() - t0) * 1000, 1),
+    }
+    out["worker"] = {
+        "pending_events": pending,
+        "last_processed_at": last_processed.isoformat() if last_processed else None,
+    }
+    out["documents"] = {
+        "versions_by_status": by_status,
+        "failed": by_status.get("failed", 0),
+    }
+
+    # 미처리 이벤트가 오래 남아 있으면 워커가 멈춘 것이다. DB는 살아 있으니
+    # 200이 아니라 503으로 알려 모니터링이 워커 재기동을 판단할 수 있게 한다.
+    if pending and last_processed is not None:
+        from datetime import datetime, timezone
+
+        age = (datetime.now(timezone.utc) - last_processed).total_seconds()
+        if age > WORKER_STALE_SECONDS:
+            out["status"] = "degraded"
+            out["worker"]["stale"] = True
+            out["worker"]["seconds_since_last_processed"] = round(age)
+            response.status_code = 503
+    return out
 
 
 @app.get("/demo")

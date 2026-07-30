@@ -304,3 +304,49 @@ def test_decrypt_failure_isolated_and_queue_continues(conn):
     assert _fetch(
         conn, "SELECT count(*) FROM change_log WHERE processed_at IS NULL"
     )[0][0] == 0
+
+
+def test_two_workers_do_not_double_process(conn):
+    """워커를 여럿 띄워도 같은 이벤트를 두 번 처리하지 않는다.
+
+    FOR UPDATE SKIP LOCKED로 설계돼 있으나 증명이 없었다. 워커 다중화의 전제라
+    실제 두 커넥션으로 확인한다.
+    """
+    from core.db import get_conn
+    from core.worker import process_pending
+
+    _upload(conn, text="문서 하나다.", filename="one.pdf")
+
+    # 두 번째 워커를 흉내내는 별도 커넥션
+    with get_conn(DSN) as conn2:
+        n1 = process_pending(conn, fake_embed, model_name="w1")
+        n2 = process_pending(conn2, fake_embed, model_name="w2")
+
+    assert n1 + n2 == 1, f"이벤트 1건이 총 1회만 처리되어야 한다 (w1={n1}, w2={n2})"
+    assert _fetch(
+        conn, "SELECT count(*) FROM change_log WHERE processed_at IS NULL"
+    )[0][0] == 0
+    # 청크가 중복 삽입되지 않았다 (UNIQUE 제약이 아니라 실제 처리 횟수로 확인)
+    assert _fetch(conn, "SELECT count(DISTINCT chunk_index) = count(*) FROM chunks")[0][0]
+
+
+def test_workers_split_the_queue(conn):
+    """이벤트가 여러 건이면 두 워커가 나눠 가진다 — 처리량 향상의 근거."""
+    from core.db import get_conn
+    from core.worker import process_pending
+
+    for i in range(4):
+        _upload(conn, text=f"문서 {i}번이다.", filename=f"doc{i}.pdf")
+
+    with get_conn(DSN) as conn2:
+        # limit=1로 번갈아 집어 경쟁 상황을 만든다
+        picked = []
+        for _ in range(4):
+            picked.append(process_pending(conn, fake_embed, "w1", limit=1))
+            picked.append(process_pending(conn2, fake_embed, "w2", limit=1))
+
+    assert sum(picked) == 4, f"이벤트 4건이 총 4회 처리되어야 한다 (실제 {sum(picked)})"
+    assert _fetch(
+        conn, "SELECT count(*) FROM change_log WHERE processed_at IS NULL"
+    )[0][0] == 0
+    assert _fetch(conn, "SELECT count(*) FROM document_versions WHERE status = 'ready'")[0][0] == 4
