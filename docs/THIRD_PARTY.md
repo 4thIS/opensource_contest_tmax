@@ -59,16 +59,40 @@ psycopg에 대해:
 
 ### psycopg[binary]가 함께 설치하는 바이너리
 
-`[binary]` extra는 `psycopg-binary` 휠을 설치한다. 이 휠은 컴파일된 C 라이브러리를 **함께 배포**하므로 별도로 밝힌다. (`.venv/Lib/site-packages/psycopg_binary.libs/`)
+`[binary]` extra는 `psycopg-binary` 휠을 설치한다. 이 휠은 컴파일된 C 라이브러리를 **함께 배포**한다.
 
-| 번들 바이너리 | 라이선스 | 비고 |
+> **번들 구성은 플랫폼별 휠마다 다르다.** 아래는 3.3.4 휠을 직접 열어 확인한 결과다.
+> 개수: **Windows 3 · macOS 10 · Linux 15**. 시연 배포 환경(Rocky Linux 9.7)이 가장 많다.
+
+| 범주 | 라이선스 | 포함 플랫폼 |
 |---|---|---|
-| libpq | PostgreSQL License | PostgreSQL 클라이언트 라이브러리. 허용적 |
-| OpenSSL 3 (libssl·libcrypto) | Apache-2.0 | OpenSSL 3.0부터 Apache-2.0 |
+| libpq | PostgreSQL License | 전 플랫폼 |
+| OpenSSL 3 (libssl·libcrypto) | Apache-2.0 | 전 플랫폼 |
+| OpenLDAP (libldap·liblber) | OpenLDAP Public License | macOS · Linux |
+| MIT Kerberos (libkrb5·libgssapi_krb5·libk5crypto·libkrb5support·libcom_err) | MIT | macOS · Linux |
+| Cyrus SASL (libsasl2) | BSD 계열(허용적) | Linux |
+| PCRE (libpcre) | BSD-3-Clause | Linux |
+| SELinux (libselinux) | Public Domain | Linux |
+| libxcrypt (libcrypt) | **LGPL-2.1-or-later** | Linux |
+| keyutils (libkeyutils) | **LGPL-2.1-or-later** | Linux |
 
-`psycopg-binary` 패키지 자체의 라이선스 선언은 `psycopg`와 같은 **LGPL-3.0-only**다.
-번들 바이너리는 둘 다 허용적 라이선스라 LGPL 논의와 무관하게 MIT 배포에 문제가 없다.
+전부 허용적이거나 **LGPL(동적 링크·개조 없음)**이라, 위 psycopg 항에서 설명한 것과 같은 이유로 본 프로젝트의 MIT 배포에 영향이 없다.
+
+> ⚠️ **주의 — 라이선스 출처가 다르다.**
+> 휠에 동봉된 라이선스 파일은 `psycopg_binary-3.3.4.dist-info/licenses/LICENSE.txt` **하나뿐**이고, 그 내용은 psycopg 자신의 **LGPL-3.0-only**다.
+> 위 표의 번들 라이브러리 라이선스는 **각 upstream 프로젝트 기준**으로 적은 것이며 휠에서 확인한 값이 아니다.
+> 제출·심사 시점에는 실제 배포 환경에서 아래 명령으로 목록을 재확인하는 것이 정확하다.
+
+`psycopg-binary` 패키지 **자체의** 라이선스 선언은 `psycopg`와 같은 **LGPL-3.0-only**다. 번들된 libpq의 PostgreSQL License와는 층위가 다르다.
 소스 빌드판(`psycopg[c]`·순정 `psycopg`)으로 바꾸면 이 번들은 없어지고 시스템 libpq를 쓴다.
+
+```bash
+# Linux / macOS
+find .venv/lib/python*/site-packages -path "*psycopg_binary*" \( -name "*.so*" -o -name "*.dylib" \)
+
+# Windows
+ls .venv/Lib/site-packages/psycopg_binary.libs/
+```
 
 ### pgvector 파이썬 패키지가 미사용인 이유
 
