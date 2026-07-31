@@ -14,22 +14,11 @@
 | uvicorn[standard] | 0.51.0 | BSD-3-Clause | ASGI 서버 (core 모듈) |
 | sentence-transformers | 5.6.0 | Apache-2.0 | BGE-M3 임베딩 실행 (core 모듈) |
 | psycopg[binary] | 3.3.4 | LGPL-3.0-only | PostgreSQL/OpenSQL 드라이버 (core 모듈) — 번들 바이너리는 아래 참조 |
-| pgvector | 0.5.0 | MIT | ⚠️ **현재 미사용 — 선언만 유지** (아래 참조) |
+| torch | 2.13.0 | Apache-2.0 (일부 구성요소 BSD-2/3-Clause·BSL-1.0·MIT 복합) | 임베딩 디바이스 판별 (`core/embedding.py` — MPS/CUDA 가용성 확인) |
 | mcp | 1.28.1 | MIT | MCP 검색 인터페이스 (core 모듈) |
 | pypdf | 6.14.2 | BSD-3-Clause | PDF 텍스트 추출 (parser 모듈) |
 | python-docx | 1.2.0 | MIT | DOCX 텍스트 추출 (parser 모듈) |
 | olefile | 0.47 | BSD-2-Clause | HWP(OLE 복합 파일) 스트림 읽기 (parser 모듈) |
-
-## 직접 사용하는 전이 의존성
-
-`pyproject.toml`에 선언돼 있지 않지만 **우리 코드가 직접 `import`** 하는 것. 전이 의존성 전체를 적지는 않되, 직접 호출하는 것은 출처·라이선스 공개 대상으로 본다.
-
-| 라이브러리 | 버전 | 라이선스 | 용도 |
-|---|---|---|---|
-| torch | 2.13.0 | Apache-2.0 (일부 구성요소 BSD-2/3-Clause·BSL-1.0·MIT 복합) | 임베딩 디바이스 판별 (`core/embedding.py:18` — MPS/CUDA 가용성 확인) |
-
-`sentence-transformers`가 끌어오는 패키지지만 `core/embedding.py`가 직접 `import torch` 한다.
-정확한 라이선스 표현식은 아래 명령으로 확인할 수 있다.
 
 ## 개발 전용 의존성
 
@@ -80,6 +69,13 @@ psycopg에 대해:
 
 > ⚠️ **주의 — 라이선스 출처가 다르다.**
 > 휠에 동봉된 라이선스 파일은 `psycopg_binary-3.3.4.dist-info/licenses/LICENSE.txt` **하나뿐**이고, 그 내용은 psycopg 자신의 **LGPL-3.0-only**다.
+**현재 실행 환경은 macOS이므로 macOS 휠(10종)이 설치된다.** 위 표의 Linux 열은 앱을
+리눅스에 배포할 경우를 대비한 기록이며 현 구성에서는 설치되지 않는다 — 시연용 Rocky Linux VM은
+데이터베이스(PostgreSQL·Patroni·etcd·OpenProxy)만 구동하고 파이썬 런타임이 없다.
+
+따라서 **LGPL인 libxcrypt·keyutils는 현재 설치되지 않는다.** 리눅스에 배포하게 되면 설치되지만,
+소스 개조 없이 동적 링크로만 쓰므로 위 psycopg 항목의 논리가 그대로 적용된다.
+
 > 위 표의 번들 라이브러리 라이선스는 **각 upstream 프로젝트 기준**으로 적은 것이며 휠에서 확인한 값이 아니다.
 > 제출·심사 시점에는 실제 배포 환경에서 아래 명령으로 목록을 재확인하는 것이 정확하다.
 
@@ -94,16 +90,16 @@ find .venv/lib/python*/site-packages -path "*psycopg_binary*" \( -name "*.so*" -
 ls .venv/Lib/site-packages/psycopg_binary.libs/
 ```
 
-### pgvector 파이썬 패키지가 미사용인 이유
+### pgvector 파이썬 패키지를 의존성에서 제거했다
 
-**DB 확장 `pgvector`와 파이썬 패키지 `pgvector`는 별개다.** 이름이 같아 혼동하기 쉽다.
+**DB 확장 `pgvector`와 파이썬 패키지 `pgvector`는 별개다.** 이름이 같아 혼동하기 쉬워 기록해 둔다.
 
-- DB 확장 pgvector: **사용 중.** 스키마의 `vector` 타입과 `<=>` 연산자가 이것이다.
-- 파이썬 패키지 pgvector: **미사용.** 저장소 전체에서 `import pgvector`가 0건이다.
+- DB 확장 pgvector: **사용 중.** 스키마의 `vector` 타입과 `<=>` 연산자가 이것이다. OpenSQL이 기본 포함한다.
+- 파이썬 패키지 pgvector: **제거함.** 저장소 전체에서 `import pgvector`가 0건이었다.
 
-임베딩을 `'[1,2,3]'` 문자열로 만들어 `%s::vector`로 캐스팅해 넘기기 때문에(`core/search.py:49,53`, `core/worker.py:87`) 파이썬 어댑터(`register_vector()`)가 필요 없다.
-
-선언만 남아 있는 상태이므로 `pyproject.toml`에서 제거하는 것이 맞다. 제거 시 이 행도 함께 지운다.
+임베딩을 `'[1,2,3]'` 문자열로 만들어 `%s::vector`로 캐스팅해 넘기기 때문에(`core/search.py`, `core/worker.py`)
+파이썬 어댑터(`register_vector()`)가 필요 없다. 선언만 남아 있어 제거했고, 제거 후 전체 테스트가
+그대로 통과해 미사용임이 확인됐다.
 
 ## 확인 방법
 
@@ -117,8 +113,8 @@ uv run python -c "import importlib.metadata as m; print(m.metadata('psycopg')['L
 # 위 표 전체 재확인
 uv run python -c "
 import importlib.metadata as m
-pkgs = ['fastapi','uvicorn','sentence-transformers','psycopg','pgvector','mcp',
-        'pypdf','python-docx','olefile','torch','pytest']
+pkgs = ['fastapi','uvicorn','sentence-transformers','torch','psycopg','mcp',
+        'pypdf','python-docx','olefile','pytest']
 for p in pkgs:
     md = m.metadata(p)
     print(f'{p:24} {m.version(p):10} {md.get(\"License-Expression\") or md.get(\"License\")}')
