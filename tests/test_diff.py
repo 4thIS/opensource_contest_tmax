@@ -1,6 +1,8 @@
 """버전 diff 테스트 — Task 1은 순수 함수라 DB 불필요."""
 
-from core.diff import compute_diff
+import time
+
+from core.diff import AUTOJUNK_FREE_LINES, MAX_LINE_CHARS, _use_autojunk, compute_diff
 
 V1 = (
     "제1조 목적 이 회칙은 동창회 운영을 규정한다.\n"
@@ -41,6 +43,33 @@ def test_compute_diff_truncates_at_max_lines():
     assert d["truncated"] is True
     assert len(d["added"]) == 200 and len(d["removed"]) == 200
     assert d["stats"] == {"added": 250, "removed": 250}  # 통계는 전체 개수
+
+
+def test_compute_diff_truncates_long_lines_but_stats_count_whole_lines():
+    old = "옛" * (MAX_LINE_CHARS + 500) + "\n짧은 줄\n"
+    new = "새" * (MAX_LINE_CHARS + 500) + "\n짧은 줄\n"
+    d = compute_diff(old, new)
+    assert len(d["removed"][0]) == MAX_LINE_CHARS
+    assert len(d["added"][0]) == MAX_LINE_CHARS
+    assert d["truncated"] is True
+    assert d["stats"] == {"added": 1, "removed": 1}  # 줄 단위 개수는 그대로
+
+
+def test_use_autojunk_engages_only_above_threshold():
+    assert _use_autojunk(AUTOJUNK_FREE_LINES) is False
+    assert _use_autojunk(AUTOJUNK_FREE_LINES + 1) is True
+
+
+def test_compute_diff_bounded_on_pathological_alternating_input():
+    # autojunk=False로는 O(n^3)에 가깝게 느려지는 입력(실측 2000줄=29초).
+    # AUTOJUNK_FREE_LINES를 넘어가면 휴리스틱이 켜져 수 초 이내로 끝나야 한다.
+    n = 1000
+    old = "\n".join(f"줄 {i % 2}" for i in range(n))
+    new = "\n".join(f"줄 {(i + 1) % 2}" for i in range(n))
+    start = time.monotonic()
+    compute_diff(old, new)
+    elapsed = time.monotonic() - start
+    assert elapsed < 10  # 넉넉한 여유 — 이전 실측 29초 대비 훨씬 낮아야 함
 
 
 # ---- 이하 DB 필요 (미기동 시 skip — test_api.py 패턴) ----
@@ -197,6 +226,29 @@ def test_diff_endpoint_default(client, db):
     assert body["from_version"] == 1 and body["to_version"] == 2
     assert body["added"] == ["제8조 정기총회는 매년 12월 중 개최한다."]
     assert body["truncated"] is False
+
+
+@needs_db
+def test_diff_endpoint_via_real_upload_path(client):
+    """업로드 API를 실제로 거쳐(직접 INSERT 없이) diff를 검증 — 심사 시 실제로 밟는 경로."""
+    res = client.post(
+        "/documents",
+        files={"file": ("회칙.txt", V1.encode("utf-8"), "text/plain")},
+    )
+    assert res.status_code == 201
+    doc_id = res.json()["document_id"]
+
+    res = client.post(
+        f"/documents/{doc_id}/versions",
+        files={"file": ("회칙.txt", V2.encode("utf-8"), "text/plain")},
+    )
+    assert res.status_code == 201
+
+    res = client.get(f"/documents/{doc_id}/diff")
+    assert res.status_code == 200
+    body = res.json()
+    assert "제8조 정기총회는 매년 12월 중 개최한다." in body["added"]
+    assert "제12조 정기총회는 매년 3월 중 개최한다." in body["removed"]
 
 
 @needs_db

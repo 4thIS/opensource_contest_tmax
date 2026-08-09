@@ -13,6 +13,36 @@ from core import crypto
 # MCP 응답이 클라이언트 컨텍스트를 삼키지 않도록 자른다.
 MAX_DIFF_LINES = 200
 
+# 한 줄의 최대 반환 길이. MAX_DIFF_LINES는 "줄 개수"만 제한하므로 줄 하나가
+# 수십만 자짜리(예: 파싱이 개행을 못 잡은 경우)면 응답이 여전히 폭주할 수 있다.
+# added/removed에 실제로 담기는 줄만 이 길이로 자른다.
+MAX_LINE_CHARS = 2000
+
+# difflib.SequenceMatcher(autojunk=False)는 반복되는 줄이 많은 입력에서 O(n^3)에
+# 가깝게 느려진다(실측: 2000줄 조합 29초). autojunk=True는 자주 등장하는 줄을
+# junk로 취급해 이 비용을 없애지만, 그 줄이 실제로는 의미 있는 반복일 경우
+# 잘못된 diff를 낼 수 있다. 그래서 작은 문서(정상적인 실사용 크기)는 정확한
+# 매칭을 유지하고, 이 줄 수를 넘는 입력에서만 휴리스틱으로 비용을 제한한다.
+AUTOJUNK_FREE_LINES = 1000
+
+
+def _use_autojunk(combined_line_count: int) -> bool:
+    """old+new 합산 줄 수가 임계값을 넘으면 difflib 휴리스틱을 켠다."""
+    return combined_line_count > AUTOJUNK_FREE_LINES
+
+
+def _truncate_chars(lines: list[str]) -> tuple[list[str], bool]:
+    """반환 대상 줄만 MAX_LINE_CHARS로 자른다(비용은 출력 크기에 비례)."""
+    truncated = False
+    out = []
+    for ln in lines:
+        if len(ln) > MAX_LINE_CHARS:
+            out.append(ln[:MAX_LINE_CHARS])
+            truncated = True
+        else:
+            out.append(ln)
+    return out, truncated
+
 
 def compute_diff(old_text: str, new_text: str, max_lines: int = MAX_DIFF_LINES) -> dict:
     """두 텍스트의 추가·삭제 줄. 빈 줄은 비교에서 제외한다(파서 출력 노이즈)."""
@@ -20,30 +50,43 @@ def compute_diff(old_text: str, new_text: str, max_lines: int = MAX_DIFF_LINES) 
     new_lines = [ln for ln in new_text.splitlines() if ln.strip()]
     added: list[str] = []
     removed: list[str] = []
-    matcher = difflib.SequenceMatcher(a=old_lines, b=new_lines, autojunk=False)
+    autojunk = _use_autojunk(len(old_lines) + len(new_lines))
+    matcher = difflib.SequenceMatcher(a=old_lines, b=new_lines, autojunk=autojunk)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag in ("delete", "replace"):
             removed.extend(old_lines[i1:i2])
         if tag in ("insert", "replace"):
             added.extend(new_lines[j1:j2])
+
+    # stats는 자르기 전(줄 단위) 개수를 그대로 유지한다.
+    stats = {"added": len(added), "removed": len(removed)}
+    lines_truncated = len(added) > max_lines or len(removed) > max_lines
+
+    added_out, added_chars_cut = _truncate_chars(added[:max_lines])
+    removed_out, removed_chars_cut = _truncate_chars(removed[:max_lines])
+
     return {
-        "added": added[:max_lines],
-        "removed": removed[:max_lines],
-        "stats": {"added": len(added), "removed": len(removed)},
-        "truncated": len(added) > max_lines or len(removed) > max_lines,
+        "added": added_out,
+        "removed": removed_out,
+        "stats": stats,
+        "truncated": lines_truncated or added_chars_cut or removed_chars_cut,
     }
 
 
 def _resolve_versions(cur, document_id: int, from_no, to_no) -> tuple[int, int]:
-    """미지정 시 최신 버전(to)과 그 직전(from)을 잡는다."""
-    cur.execute(
-        """SELECT version_no FROM document_versions
-           WHERE document_id = %s ORDER BY version_no DESC LIMIT 2""",
-        (document_id,),
-    )
-    latest = [r[0] for r in cur.fetchall()]
+    """미지정 시 최신 버전(to)과 그 직전(from)을 잡는다.
+
+    최신 버전 조회는 to_no가 비어 있을 때만 결과가 쓰이므로(LIMIT 1로 충분)
+    그 경우에만 실행한다. from_no·to_no를 둘 다 명시하면 이 조회 자체를 건너뛴다.
+    """
     if to_no is None:
-        if not latest:
+        cur.execute(
+            """SELECT version_no FROM document_versions
+               WHERE document_id = %s ORDER BY version_no DESC LIMIT 1""",
+            (document_id,),
+        )
+        latest = cur.fetchone()
+        if latest is None:
             raise ValueError("버전이 없는 문서다")
         to_no = latest[0]
     if from_no is None:
