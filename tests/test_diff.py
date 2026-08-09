@@ -165,3 +165,55 @@ def test_diff_versions_same_version_raises(db):
     doc_id = _insert_doc_with_versions(db, [V1, V2])
     with pytest.raises(ValueError):
         diff_versions(db, doc_id, 2, 2)
+
+
+# ---- 이하 API (FastAPI TestClient 필요) ----
+
+
+@pytest.fixture()
+def client(db):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from core.api import app, get_db
+    from core.db import get_conn
+
+    def _override():
+        with get_conn(DSN) as conn:
+            yield conn
+
+    app.dependency_overrides[get_db] = _override
+    with TestClient(app) as tc:
+        yield tc
+    app.dependency_overrides.clear()
+
+
+@needs_db
+def test_diff_endpoint_default(client, db):
+    doc_id = _insert_doc_with_versions(db, [V1, V2])
+    res = client.get(f"/documents/{doc_id}/diff")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["from_version"] == 1 and body["to_version"] == 2
+    assert body["added"] == ["제8조 정기총회는 매년 12월 중 개최한다."]
+    assert body["truncated"] is False
+
+
+@needs_db
+def test_diff_endpoint_missing_document_404(client):
+    assert client.get("/documents/999999/diff").status_code == 404
+
+
+@needs_db
+def test_diff_endpoint_single_version_400(client, db):
+    doc_id = _insert_doc_with_versions(db, [V1])
+    res = client.get(f"/documents/{doc_id}/diff")
+    assert res.status_code == 400
+    assert "이전 버전" in res.json()["detail"]
+
+
+@needs_db
+def test_diff_endpoint_same_version_400(client, db):
+    doc_id = _insert_doc_with_versions(db, [V1, V2])
+    res = client.get(f"/documents/{doc_id}/diff?from_version=2&to_version=2")
+    assert res.status_code == 400
