@@ -7,6 +7,7 @@
 from mcp.server.fastmcp import FastMCP
 
 from core.db import get_conn
+from core.diff import diff_versions
 from core.embedding import Embedder
 from core.search import filter_relevant, get_document, search_chunks
 
@@ -38,6 +39,30 @@ def get_document_info(document_id: int) -> dict:
     with get_conn() as conn:
         doc = get_document(conn, document_id)
     return doc or {"error": f"문서 없음: {document_id}"}
+
+
+@mcp.tool()
+def get_document_diff(
+    document_id: int,
+    from_version: int | None = None,
+    to_version: int | None = None,
+) -> dict:
+    """문서의 두 버전을 비교해 추가·삭제된 내용을 반환한다.
+
+    버전을 지정하지 않으면 최신 버전과 그 직전 버전을 비교한다.
+
+    Args:
+        document_id: 대상 문서 id
+        from_version: 비교 기준(옛) 버전. 미지정 시 to_version의 직전
+        to_version: 비교 대상(새) 버전. 미지정 시 최신
+    """
+    with get_conn() as conn:
+        try:
+            return diff_versions(conn, document_id, from_version, to_version)
+        except (LookupError, ValueError) as e:
+            # 예외 대신 dict — stdio MCP에서 클라이언트가 다루기 쉽다
+            # (get_document_info와 동일한 관례)
+            return {"error": str(e)}
 
 
 if __name__ == "__main__":

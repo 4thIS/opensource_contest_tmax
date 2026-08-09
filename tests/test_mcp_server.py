@@ -49,3 +49,53 @@ def test_low_tail_is_cut_but_top_kept(mcp_env, monkeypatch):
 
     results = mcp_env.search_documents("정기총회는 언제 개최하는가")
     assert [r["score"] for r in results] == [0.700]
+
+
+# ---- get_document_diff — 오류를 예외 대신 {"error": ...}로 번역한다 ----
+
+
+def test_diff_tool_returns_result_on_success(mcp_env, monkeypatch):
+    expected = {
+        "document_id": 3,
+        "filename": "회칙.hwp",
+        "from_version": 1,
+        "to_version": 2,
+        "added": ["제8조 정기총회는 매년 12월 중 개최한다."],
+        "removed": ["제12조 정기총회는 매년 3월 중 개최한다."],
+        "stats": {"added": 1, "removed": 1},
+        "truncated": False,
+    }
+    monkeypatch.setattr(mcp_env, "diff_versions", lambda *a, **kw: expected)
+
+    assert mcp_env.get_document_diff(3) == expected
+
+
+def test_diff_tool_passes_version_arguments(mcp_env, monkeypatch):
+    seen = {}
+
+    def _spy(conn, document_id, from_no=None, to_no=None):
+        seen.update(document_id=document_id, from_no=from_no, to_no=to_no)
+        return {"ok": True}
+
+    monkeypatch.setattr(mcp_env, "diff_versions", _spy)
+
+    mcp_env.get_document_diff(7, from_version=2, to_version=5)
+    assert seen == {"document_id": 7, "from_no": 2, "to_no": 5}
+
+
+def test_diff_tool_missing_document_returns_error_dict(mcp_env, monkeypatch):
+    def _raise(*a, **kw):
+        raise LookupError("문서 없음: 999")
+
+    monkeypatch.setattr(mcp_env, "diff_versions", _raise)
+
+    assert mcp_env.get_document_diff(999) == {"error": "문서 없음: 999"}
+
+
+def test_diff_tool_uncomparable_returns_error_dict(mcp_env, monkeypatch):
+    def _raise(*a, **kw):
+        raise ValueError("비교할 이전 버전이 없다")
+
+    monkeypatch.setattr(mcp_env, "diff_versions", _raise)
+
+    assert mcp_env.get_document_diff(1) == {"error": "비교할 이전 버전이 없다"}
