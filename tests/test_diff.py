@@ -41,3 +41,127 @@ def test_compute_diff_truncates_at_max_lines():
     assert d["truncated"] is True
     assert len(d["added"]) == 200 and len(d["removed"]) == 200
     assert d["stats"] == {"added": 250, "removed": 250}  # 통계는 전체 개수
+
+
+# ---- 이하 DB 필요 (미기동 시 skip — test_api.py 패턴) ----
+
+import os
+
+import pytest
+
+psycopg = pytest.importorskip("psycopg")
+
+DSN = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql://postgres:dev@localhost:5436/opensql_test"
+)
+
+
+def _db_available() -> bool:
+    try:
+        with psycopg.connect(DSN, connect_timeout=2):
+            return True
+    except Exception:
+        return False
+
+
+needs_db = pytest.mark.skipif(
+    not _db_available(), reason="PostgreSQL 미기동 — opensql-dev 컨테이너 필요"
+)
+
+
+@pytest.fixture(autouse=True)
+def _test_enc_key(monkeypatch):
+    """테스트 전용 더미 키 — 실제 운영 키는 .env에만 둔다."""
+    monkeypatch.setenv("DOC_ENC_KEY", "test-only-dummy-key-not-for-production")
+
+
+@pytest.fixture()
+def db():
+    from core.db import get_conn, init_schema
+
+    with get_conn(DSN) as c:
+        with c.cursor() as cur:
+            cur.execute("DROP VIEW IF EXISTS latest_ready_versions")
+            cur.execute(
+                "DROP TABLE IF EXISTS change_log, chunks, document_versions, documents CASCADE"
+            )
+        c.commit()
+        init_schema(c)
+        yield c
+
+
+def _insert_doc_with_versions(conn, texts: list[str]) -> int:
+    """버전 본문을 암호화해 직접 INSERT (업로드 API 경유 없이 diff만 검증)."""
+    from core import crypto
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO documents (filename, filetype) VALUES (%s, %s) RETURNING id",
+            ("회칙.txt", "txt"),
+        )
+        doc_id = cur.fetchone()[0]
+        for no, text in enumerate(texts, start=1):
+            cur.execute(
+                f"""INSERT INTO document_versions
+                   (document_id, version_no, content_hash, full_text)
+                   VALUES (%s, %s, %s, {crypto.encrypt_sql()})""",
+                (doc_id, no, f"hash-{no}", text, crypto.enc_key()),
+            )
+    conn.commit()
+    return doc_id
+
+
+@needs_db
+def test_diff_versions_default_latest_pair(db):
+    from core.diff import diff_versions
+
+    doc_id = _insert_doc_with_versions(db, [V1, V2])
+    d = diff_versions(db, doc_id)
+    assert d["document_id"] == doc_id
+    assert d["filename"] == "회칙.txt"
+    assert (d["from_version"], d["to_version"]) == (1, 2)
+    assert d["removed"] == ["제12조 정기총회는 매년 3월 중 개최한다."]
+    assert d["added"] == ["제8조 정기총회는 매년 12월 중 개최한다."]
+
+
+@needs_db
+def test_diff_versions_explicit_pair_matches_default(db):
+    from core.diff import diff_versions
+
+    doc_id = _insert_doc_with_versions(db, [V1, V2])
+    assert diff_versions(db, doc_id, 1, 2) == diff_versions(db, doc_id)
+
+
+@needs_db
+def test_diff_versions_single_version_raises(db):
+    from core.diff import diff_versions
+
+    doc_id = _insert_doc_with_versions(db, [V1])
+    with pytest.raises(ValueError):
+        diff_versions(db, doc_id)
+
+
+@needs_db
+def test_diff_versions_missing_document_raises(db):
+    from core.diff import diff_versions
+
+    with pytest.raises(LookupError):
+        diff_versions(db, 999999)
+
+
+@needs_db
+def test_diff_versions_missing_version_raises(db):
+    from core.diff import diff_versions
+
+    doc_id = _insert_doc_with_versions(db, [V1, V2])
+    with pytest.raises(LookupError):
+        diff_versions(db, doc_id, 1, 5)
+
+
+@needs_db
+def test_diff_versions_same_version_raises(db):
+    from core.diff import diff_versions
+
+    doc_id = _insert_doc_with_versions(db, [V1, V2])
+    with pytest.raises(ValueError):
+        diff_versions(db, doc_id, 2, 2)
