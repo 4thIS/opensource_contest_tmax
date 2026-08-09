@@ -1,6 +1,6 @@
 # core 업로드 API 설계
 
-승인일: 2026-07-14. 결정: parser 계약 import + txt 폴백 / 원본 보관 안 함 / 업로드 2 + 조회 2.
+승인일: 2026-07-14. 결정: parser 계약 import + txt 폴백 / 원본 보관 안 함 / 업로드 2 + 삭제 1 + 조회 7.
 
 ## 엔드포인트
 
@@ -8,8 +8,14 @@
 |---|---|---|---|
 | POST | /documents | 신규 업로드 → 파싱 → documents + version(v1) | 201 {document_id, version_id, status} |
 | POST | /documents/{id}/versions | 재업로드. 최신 버전과 해시 같으면 스킵 | 200 {skipped: true} / 201 새 버전 |
+| DELETE | /documents/{id} | 문서 삭제 → 버전·청크 CASCADE 제거, change_log에 delete 이벤트 기록 | 200 {document_id, filename, deleted_versions} / 404 |
 | GET | /documents | 목록 + 최신 버전 상태 | 200 |
 | GET | /documents/{id} | 문서 + 버전 이력 | 200 / 404 |
+| GET | /documents/{id}/diff?from_version=&to_version= | 두 버전 비교 → 추가·삭제 줄. 미지정 시 최신 vs 직전 | 200 {added, removed, stats, truncated} / 404 / 400 |
+| GET | /search?q=&top_k= | 벡터 유사도 검색 (무관 질의는 filter_relevant로 빈 리스트) | 200 {query, results} / 400 |
+| GET | /changelog?limit= | 변경 로그 이벤트 조회 (limit 1~100 클램프) | 200 {events} |
+| GET | /health | DB 도달성·워커 정체·버전 상태 통계 (임베딩 모델은 건드리지 않음) | 200 ok / 503 unavailable·degraded |
+| GET | /demo | 검색 데모 UI (정적 HTML) | 200 text/html |
 
 임베딩은 API 밖 — INSERT → 트리거 → change_log → 워커 (EMBEDDING.md의 단일 경로).
 
