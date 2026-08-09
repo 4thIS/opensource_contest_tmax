@@ -60,16 +60,26 @@ def test_use_autojunk_engages_only_above_threshold():
     assert _use_autojunk(AUTOJUNK_FREE_LINES + 1) is True
 
 
-def test_compute_diff_bounded_on_pathological_alternating_input():
-    # autojunk=False로는 O(n^3)에 가깝게 느려지는 입력(실측 2000줄=29초).
-    # AUTOJUNK_FREE_LINES를 넘어가면 휴리스틱이 켜져 수 초 이내로 끝나야 한다.
-    n = 1000
-    old = "\n".join(f"줄 {i % 2}" for i in range(n))
-    new = "\n".join(f"줄 {(i + 1) % 2}" for i in range(n))
+def test_compute_diff_bounded_on_pathological_dominant_line_input():
+    # 두 값 교대 패턴은 실제로는 difflib에 pathological하지 않다(실측: 1000줄
+    # 교대 입력은 autojunk=False로 강제해도 0.0225초 — 가드 유무와 무관하게 통과함).
+    # 진짜 pathological한 모양은 "한 줄이 지배적으로 반복 + 드문드문 고유 줄"이다.
+    # 실측(3000줄/side, 합산 6000 > AUTOJUNK_FREE_LINES): 가드 제거(autojunk=False)
+    # 7.07초, 가드 작동(autojunk=True) 0.00032초 — 약 23000배 차이.
+    def _dom(n: int, tag: str) -> str:
+        return "\n".join(
+            (f"{tag} 고유 {i}" if i % 50 == 0 else "제1조 이 회칙에 따른다.")
+            for i in range(n)
+        )
+
+    n = 3000
+    old = _dom(n, "옛")
+    new = _dom(n, "새")
     start = time.monotonic()
     compute_diff(old, new)
     elapsed = time.monotonic() - start
-    assert elapsed < 10  # 넉넉한 여유 — 이전 실측 29초 대비 훨씬 낮아야 함
+    # 가드 작동 시 <0.001초, 제거 시 7초+ — 1~3초대는 양쪽을 넉넉히 가르는 문턱값
+    assert elapsed < 2
 
 
 # ---- 이하 DB 필요 (미기동 시 skip — test_api.py 패턴) ----
