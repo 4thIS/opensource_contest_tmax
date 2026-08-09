@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 
 from core import crypto
 from core.db import get_conn
+from core.diff import diff_versions
 from core.parsing import parse_file
 from core.search import filter_relevant, search_chunks
 
@@ -294,6 +295,22 @@ def demo_page():
     return FileResponse(
         Path(__file__).parent / "static" / "demo.html", media_type="text/html"
     )
+
+
+@app.get("/documents/{doc_id}/diff")
+def document_diff(
+    doc_id: int,
+    from_version: int | None = None,
+    to_version: int | None = None,
+    conn=Depends(get_db),
+):
+    """두 버전을 비교해 추가·삭제된 줄을 반환. 미지정 시 최신 vs 직전."""
+    try:
+        return diff_versions(conn, doc_id, from_version, to_version)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @app.get("/documents/{doc_id}")
