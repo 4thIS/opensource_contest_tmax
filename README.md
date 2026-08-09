@@ -297,9 +297,11 @@ DB가 죽었으면 `503 unavailable`, 워커가 멈췄으면 `503 degraded`를 �
 
 **CDC 시연 스크립트** — 업로드 → 개정본 반영 → 검색 결과 변화를 6단계로 보여준다
 
+`--env-file .env`가 필수다 — `uv`는 `.env`를 자동으로 읽지 않는다. 빼면 `DOC_ENC_KEY` 미설정으로 업로드 단계에서 죽고, `DATABASE_URL` 대신 스크립트 기본 DSN(로컬 5436)에 붙는다.
+
 ```bash
-uv run python scripts/demo_cdc.py                         # 내장 샘플 문서
-uv run python scripts/demo_cdc.py 규정.hwp 규정_개정.hwp --no-pause
+uv run --env-file .env python scripts/demo_cdc.py                         # 내장 샘플 문서
+uv run --env-file .env python scripts/demo_cdc.py 규정.hwp 규정_개정.hwp --no-pause
 ```
 
 ## API
