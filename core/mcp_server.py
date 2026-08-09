@@ -1,7 +1,7 @@
 """MCP 검색 서버 — stdio (설계: core/MCP.md).
 
-실행:  DATABASE_URL=... uv run python -m core.mcp_server
-연동:  claude mcp add opensql-doc -e DATABASE_URL=... -- uv run python -m core.mcp_server
+실행:  uv run --env-file .env python -m core.mcp_server
+연동:  claude mcp add opensql-doc -- uv run --env-file .env python -m core.mcp_server
 """
 
 from mcp.server.fastmcp import FastMCP

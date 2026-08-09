@@ -1,5 +1,6 @@
 """MCP 서버 — search_documents가 무관 질의를 차단하는지 (GET /search와 동일 계층)."""
 
+import asyncio
 from contextlib import nullcontext
 
 import pytest
@@ -99,3 +100,23 @@ def test_diff_tool_uncomparable_returns_error_dict(mcp_env, monkeypatch):
     monkeypatch.setattr(mcp_env, "diff_versions", _raise)
 
     assert mcp_env.get_document_diff(1) == {"error": "비교할 이전 버전이 없다"}
+
+
+# ---- MCP 등록 자체 — FastMCP.tool()은 원본 함수를 그대로 반환하므로 위 테스트들은
+# 전부 "평범한 파이썬 함수 호출"일 뿐 tools/list 등록 여부는 검증하지 않는다 ----
+
+
+def test_tools_are_registered_with_mcp():
+    """데코레이터가 빠지면(예: @mcp.tool() 주석 처리) 도구가 tools/list에서
+    조용히 사라진다 — 이 테스트만이 그 상황을 잡아낸다.
+
+    mcp_env 픽스처를 쓰지 않는다: Embedder()는 lazy(core/embedding.py의
+    _load 참조)라 모듈 임포트만으로는 모델을 로딩하지 않고, 등록 여부는
+    DB/임베더 없이도 확인 가능하다. list_tools()는 async라 asyncio.run으로
+    돌린다(별도 pytest-asyncio 플러그인 없이).
+    """
+    from core.mcp_server import mcp
+
+    tools = asyncio.run(mcp.list_tools())
+    names = {t.name for t in tools}
+    assert names == {"search_documents", "get_document_info", "get_document_diff"}
