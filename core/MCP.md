@@ -20,7 +20,9 @@ PostgreSQL + pgvector (코사인 거리 ORDER BY)
 ## 도구
 
 - `search_documents(query, top_k=5)` → `[{document_id, filename, version_no,
-  chunk_index, content, score}]` — score는 1 - 코사인거리, 내림차순
+  chunk_index, content, score}]` — score는 1 - 코사인거리, 내림차순.
+  무관 질의는 빈 리스트(절대 하한 SEARCH_MIN_SCORE 기본 0.47 + 1위 대비 80% 컷,
+  GET /search와 동일한 filter_relevant 적용)
 - `get_document_info(document_id)` → 문서 메타 + 버전 이력 (검색 출처 확인용)
 
 ## 외부 입력 방어
