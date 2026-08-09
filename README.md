@@ -138,6 +138,8 @@ uv run pytest
 | **Patroni 자가복구 RTO** | **9.73초** (`kill -9` → 자동 부활, 데이터 무손실) |
 | DB 재시작 중 앱 생존 | 워커 PID 유지 확인 |
 | pgaudit 감사 로그 비용 | 측정 한계 내 **0** (켬 45.83초 vs 끔 45.81초) |
+| **barman 전체 백업** | **5초** (50.4 MiB, 스트리밍) |
+| **PITR 복구 준비** | **4초** (백업 → 복구본 디렉토리) |
 
 **회귀 방지 테스트** — 모두 실제로 발생했던 문제를 막기 위해 추가됐다.
 
@@ -364,6 +366,31 @@ DB 서버가 떠 있지 않으면 DB 의존 테스트는 자동으로 skip된다
 - 라이선스는 **Patroni가 도는 노드마다 1개**가 필요하고 hostname·CPU 수에 묶인다. 대회 지급분이 1개이므로 single 모드이며, 따라서 **노드 간 자동 페일오버는 검증하지 못했다** — 증명한 것은 프로세스 수준 자가복구(`kill -9` → Patroni 자동 재기동, RTO 9.73초)까지다.
 - 앱은 현재 PostgreSQL에 직결한다. OpenProxy 경유는 HA 구성(2노드 이상) 시점에 전환할 예정이다.
 
+### 백업·복구 (barman PITR)
+
+자가복구는 "프로세스가 죽어도 살아난다"까지다. **사람이 지운 데이터는 되살리지 못한다** — 그래서 시점 복구를 붙였다. 패키지에 포함된 barman 3.11.1을 쓴다.
+
+**스트리밍 방식을 택했다.** rsync·archive 방식은 `archive_command`를 바꿔야 하는데 그 파일은 Patroni가 관리한다. 스트리밍은 복제 슬롯만 쓰므로 클러스터 설정을 건드리지 않는다. (현재 `archive_command`는 Patroni 기본값 `/bin/true`, 즉 실제 보관은 barman의 `pg_receivewal`이 전담한다.)
+
+```
+barman check opensql        # 20개 항목 전부 OK
+barman backup opensql       # 50.4 MiB / 5초
+barman recover --target-name <복구지점> opensql latest <디렉토리>
+```
+
+**실제로 복구되는지 확인했다.** 복구 지점을 만들고 → `DROP TABLE documents CASCADE`로 파괴 → 백업에서 별도 디렉토리로 복구 → 격리 포트(5433)로 기동 → 문서 1건·버전 1건·청크 15건이 그대로 돌아왔고, 본문은 **여전히 ARIA 암호문**이었다(복구가 암호화를 훼손하지 않는다). 복구본의 `archive recovery complete` LSN이 목표 지점과 일치했다.
+
+**Patroni와 함께 쓸 때 걸린 것 두 가지** — 둘 다 재기동 시 조용히 사라져서, 백업이 도는 줄 알았는데 안 도는 상태가 된다.
+
+| 증상 | 원인 | 해결 |
+|---|---|---|
+| 복제 슬롯 `barman`이 사라짐 | Patroni는 자기가 모르는 슬롯을 정리한다 | DCS 설정에 `slots.barman.type=physical` 등록 |
+| `pg_hba.conf`의 barman 규칙이 사라짐 | Patroni가 기동 때 **로컬 `patroni.yml`**의 `pg_hba`로 덮어쓴다 | DCS(`edit-config`)가 아니라 로컬 `patroni.yml`을 고치고 **patroni 서비스**를 재시작 (`patronictl restart`는 PostgreSQL만 재시작하므로 반영 안 됨) |
+
+조치 후 `kill -9`로 다시 검증했다 — 슬롯·pg_hba·`barman check` 모두 유지됐고 RTO는 4.86초였다.
+
+복구본을 OpenSQL 바이너리로 기동하려면 `OPENSQL_LICENSE_PATH` 환경변수가 필요하다(라이선스 검증 모듈이 `shared_preload_libraries`에 있다). 이걸 빠뜨리면 `license is invalid`로 기동이 실패한다.
+
 임베딩 모델(BGE-M3)은 VM이 아니라 **개발 머신에서 돌린다.** VM은 x86 에뮬레이션이라 연산이 네이티브의 1/1000 수준(실측 0.77 GFLOPS vs 837 GFLOPS)이어서 모델 추론에 적합하지 않다. 라이선스가 묶는 대상은 DB뿐이므로 이 분리는 규정상 문제가 없다.
 
 ## 디렉토리 구조
@@ -399,7 +426,7 @@ tests/      pytest 테스트
 - [ ] 재색인 — 모델·청킹 전략 변경 시 기존 문서 재처리
 - [x] **버전 diff** — 개정본에서 무엇이 바뀌었는지 제시 (API + MCP 도구)
 - [ ] 노드 간 페일오버 — 라이선스 추가 확보 시 2node-witness 전환
-- [ ] 백업·복구 — barman PITR (single 노드에서 가능함을 확인)
+- [x] **백업·복구** — barman PITR (`DROP TABLE` → 시점 복구 실증, 백업 5초·복구 4초)
 - [ ] 권한 반영 검색 — 부서·기밀등급별 결과 차등
 
 ## 팀
