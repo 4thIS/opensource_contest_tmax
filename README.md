@@ -313,6 +313,7 @@ uv run --env-file .env python scripts/demo_cdc.py 규정.hwp 규정_개정.hwp -
 | **D** | `DELETE` | `/documents/{id}` | 문서 삭제. 버전·청크가 CASCADE로 함께 제거되고 변경 로그에 `delete` 이벤트가 남는다 |
 | **R** | `GET` | `/documents` | 문서 목록 + 최신 버전 상태 |
 | **R** | `GET` | `/documents/{id}` | 문서 메타 + 버전 이력 |
+| **R** | `GET` | `/documents/{id}/diff?from_version=&to_version=` | 두 버전 비교 — 추가·삭제된 줄. 미지정 시 최신 vs 직전 |
 | **R** | `GET` | `/search?q=&top_k=` | 벡터 유사도 검색 |
 | **R** | `GET` | `/changelog?limit=` | 변경 로그 이벤트 |
 | — | `GET` | `/health` | 시스템 상태 (DB 도달·워커 정체·문서 통계) |
@@ -328,6 +329,7 @@ uv run --env-file .env python scripts/demo_cdc.py 규정.hwp 규정_개정.hwp -
 |---|---|
 | `search_documents(query, top_k)` | 자연어 질의로 의미 기반 검색 |
 | `get_document_info(document_id)` | 검색 결과 출처 문서의 메타·버전 이력 |
+| `get_document_diff(document_id, from_version, to_version)` | 두 버전 비교 — 개정본에서 무엇이 바뀌었는지 |
 
 ## 테스트
 
@@ -395,7 +397,7 @@ tests/      pytest 테스트
 - [x] **검색 품질** — 무관 질의에 오답 반환 차단
 - [ ] 하이브리드 검색 — 정확 참조("제25조")·고유명사 보강. **본문이 암호화돼 키워드 검색이 불가능**하므로 BGE-M3 sparse 벡터 + pgvector `sparsevec`이 유일한 경로다
 - [ ] 재색인 — 모델·청킹 전략 변경 시 기존 문서 재처리
-- [ ] 버전 diff — 개정본에서 무엇이 바뀌었는지 제시
+- [x] **버전 diff** — 개정본에서 무엇이 바뀌었는지 제시 (API + MCP 도구)
 - [ ] 노드 간 페일오버 — 라이선스 추가 확보 시 2node-witness 전환
 - [ ] 백업·복구 — barman PITR (single 노드에서 가능함을 확인)
 - [ ] 권한 반영 검색 — 부서·기밀등급별 결과 차등
